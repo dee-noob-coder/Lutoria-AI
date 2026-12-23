@@ -1,113 +1,111 @@
-
 import { Preset } from './types';
 
-// Cinematic Presets calibrated for the ACES pipeline with specific film emulation
+// Cinematic presets recalibrated for linear-light CDL + filmic highlight rolloff.
+// Shadow detail stays open, highlights roll off cleanly, and skin tones remain natural.
 export const PRESETS: Preset[] = [
-  { 
-    id: 'dune_arrakis', 
-    name: 'Dune (Arrakis)', 
-    desc: 'Desert heat. Golden highlights, muted cyan shadows, soft rolloff. High dynamic range.', 
-    gradientColors: ['#ad8a58', '#425861'],
+  {
+    id: 'dune_arrakis',
+    name: 'Dune (Arrakis)',
+    desc: 'Warm desert haze, soft sand highlights, subtle slate shadows.',
+    gradientColors: ['#b58f58', '#42565e'],
     defaultParams: {
-        lift: [-0.02, 0.0, 0.02], // Teal-ish deep blacks
-        gamma: [1.0, 1.0, 1.0],
-        gain: [1.15, 1.08, 0.9], // Strong Gold/Amber highlights
-        saturation: 0.85, // Muted overall
-        temperature: 0.15, // Very Warm
-        tint: 0.0,
-        contrast: 0.15, // Soft film contrast
-        vignette: 0.3,
-        grain: 0.35, // Sand texture
-        crosstalk: 0.25, // Analog feel
-        satRolloff: 0.6, // Strong desaturation in brights
-        shadowTint: [0.0, 0.04, 0.06], // Cyan shadows
-        highlightTint: [0.08, 0.04, 0.0] // Amber highs
-    }
+      lift: [-0.008, 0.0, 0.012],
+      gamma: [1.01, 1.0, 0.985],
+      gain: [1.06, 1.02, 0.94],
+      saturation: 0.88,
+      temperature: 0.10,
+      tint: -0.01,
+      contrast: 0.10,
+      vignette: 0.22,
+      grain: 0.26,
+      crosstalk: 0.22,
+      satRolloff: 0.55,
+      shadowTint: [0.0, 0.03, 0.045],
+      highlightTint: [0.055, 0.032, 0.0],
+    },
   },
-  { 
-    id: 'nolan_classic', 
-    name: 'Tenet', 
-    desc: 'Blockbuster Teal & Orange. Deep clean blacks, amber highlights, sharp contrast.', 
-    gradientColors: ['#0f3945', '#ea8635'],
+  {
+    id: 'nolan_classic',
+    name: 'Tenet',
+    desc: 'Clean steel shadows, restrained amber warmth, crisp 35mm contrast.',
+    gradientColors: ['#13404c', '#d8823c'],
     defaultParams: {
-        lift: [-0.04, -0.02, 0.0],
-        gamma: [0.98, 0.98, 0.98],
-        gain: [1.05, 1.02, 0.95], // Amber
-        saturation: 1.1, // Rich
-        temperature: 0.0,
-        tint: 0.0,
-        contrast: 0.2, // Cinematic pop
-        vignette: 0.25,
-        grain: 0.2, // Clean 35mm
-        crosstalk: 0.15,
-        satRolloff: 0.4,
-        shadowTint: [0.0, 0.05, 0.1], // Teal
-        highlightTint: [0.1, 0.08, 0.0] // Orange
-    }
+      lift: [-0.012, -0.004, 0.008],
+      gamma: [0.99, 0.995, 1.005],
+      gain: [1.03, 1.01, 0.96],
+      saturation: 1.04,
+      temperature: 0.02,
+      tint: 0.0,
+      contrast: 0.16,
+      vignette: 0.18,
+      grain: 0.18,
+      crosstalk: 0.16,
+      satRolloff: 0.38,
+      shadowTint: [0.0, 0.035, 0.06],
+      highlightTint: [0.055, 0.038, 0.0],
+    },
   },
-  { 
-    id: 'joker_2019', 
-    name: 'Joker', 
-    desc: 'Psychological thriller. Unsettling greens, industrial lighting, dirty shadows.', 
-    gradientColors: ['#2b4a3b', '#d1b06b'],
+  {
+    id: 'joker_2019',
+    name: 'Joker',
+    desc: 'Muted tungsten yellows, subtle moss shadows, textured 16mm grit.',
+    gradientColors: ['#2d4a3c', '#c9aa69'],
     defaultParams: {
-        lift: [-0.03, -0.01, -0.03], // Crushed blacks
-        gamma: [0.95, 1.02, 0.95], // Greenish mids
-        gain: [1.05, 1.02, 0.9], // Tungsten yellow highs
-        saturation: 0.9,
-        temperature: -0.05,
-        tint: -0.25, // Heavy Green/Cyan shift
-        contrast: 0.25, // Gritty contrast
-        vignette: 0.45, // Heavy focus
-        grain: 0.5, // 16mm vibe
-        crosstalk: 0.4,
-        satRolloff: 0.2,
-        shadowTint: [0.0, 0.08, 0.06], // Sickly Green shadows
-        highlightTint: [0.05, 0.05, 0.0] // Dirty yellow highs
-    }
+      lift: [-0.010, 0.004, -0.008],
+      gamma: [0.985, 1.015, 0.975],
+      gain: [1.03, 1.01, 0.93],
+      saturation: 0.88,
+      temperature: -0.02,
+      tint: 0.08, // Gentle green bias (positive tint shifts green in linear WB)
+      contrast: 0.18,
+      vignette: 0.28,
+      grain: 0.38,
+      crosstalk: 0.28,
+      satRolloff: 0.35,
+      shadowTint: [0.0, 0.05, 0.035],
+      highlightTint: [0.04, 0.035, 0.0],
+    },
   },
-  { 
-    id: 'the_batman', 
-    name: 'The Batman', 
-    desc: 'Noir Gothic. Deep blacks, muted colors, red-toned highlights. Stylized and dark.', 
-    gradientColors: ['#0a0a0a', '#7f1d1d'],
+  {
+    id: 'the_batman',
+    name: 'The Batman',
+    desc: 'Moody gothic noir with open charcoal blacks and subdued crimson highs.',
+    gradientColors: ['#14161a', '#7c2424'],
     defaultParams: {
-        lift: [-0.05, -0.05, -0.02], // Blue/Black shadows
-        gamma: [0.95, 0.95, 0.95],
-        gain: [1.1, 0.9, 0.9], // Red push in highs
-        saturation: 0.7, // Heavy desaturation
-        temperature: 0.0,
-        tint: 0.1, // Slight magenta/red bias
-        contrast: 0.4, // High Drama
-        vignette: 0.5,
-        grain: 0.6,
-        crosstalk: 0.1,
-        satRolloff: 0.8,
-        shadowTint: [0.0, 0.0, 0.1], // Deep Blue shadows
-        highlightTint: [0.15, 0.0, 0.0] // Blood Red highs
-    }
+      lift: [-0.012, -0.010, 0.006],
+      gamma: [0.98, 0.975, 0.985],
+      gain: [1.04, 0.96, 0.95],
+      saturation: 0.78,
+      temperature: -0.01,
+      tint: -0.03,
+      contrast: 0.24,
+      vignette: 0.32,
+      grain: 0.40,
+      crosstalk: 0.18,
+      satRolloff: 0.65,
+      shadowTint: [0.0, 0.015, 0.055],
+      highlightTint: [0.07, 0.01, 0.0],
+    },
   },
-  { 
-    id: 'golden_hour', 
-    name: 'Golden Hour', 
-    desc: 'Magic Hour. Rich oranges, soft shadows, bloom simulation.', 
-    gradientColors: ['#7c2d12', '#fcd34d'],
+  {
+    id: 'golden_hour',
+    name: 'Golden Hour',
+    desc: 'Soft late-afternoon warmth, natural skin tones, smooth sunlit rolloff.',
+    gradientColors: ['#7f3b19', '#e6b85c'],
     defaultParams: {
-        lift: [0.0, 0.0, 0.0],
-        gamma: [1.05, 1.0, 0.95],
-        gain: [1.2, 1.1, 0.9], // Heavy Gold
-        saturation: 1.3,
-        temperature: 0.2,
-        tint: 0.0,
-        contrast: 0.1,
-        vignette: 0.3,
-        grain: 0.2,
-        crosstalk: 0.2,
-        satRolloff: 0.9, // Glowing sun
-        shadowTint: [0.05, 0.02, 0.0], // Warm shadows too
-        highlightTint: [0.2, 0.1, 0.0] // Intense sun
-    }
-  }
+      lift: [0.004, 0.0, -0.004],
+      gamma: [1.025, 1.005, 0.97],
+      gain: [1.07, 1.03, 0.94],
+      saturation: 1.08,
+      temperature: 0.12,
+      tint: -0.015,
+      contrast: 0.08,
+      vignette: 0.18,
+      grain: 0.16,
+      crosstalk: 0.20,
+      satRolloff: 0.70,
+      shadowTint: [0.025, 0.012, 0.0],
+      highlightTint: [0.07, 0.04, 0.0],
+    },
+  },
 ];
-
-export const MOCK_IMAGE = "https://picsum.photos/1920/1080";

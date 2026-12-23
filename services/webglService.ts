@@ -1,238 +1,538 @@
+import { CubeLut, GradeParams } from '../types';
+import { packLutToRgba8 } from './lutParser';
 
-import { GradeParams } from "../types";
+/**
+ * Deterministic numeric hash for seeding procedural grain per image + look
+ * instead of shifting with saturation or animation timers.
+ */
+export function computeGrainSeed(width: number, height: number, lookId: string): number {
+  let h = 2166136261;
+  const key = `${width}x${height}:${lookId}`;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 10000) / 10000 + 0.137;
+}
 
-export class WebGLRenderer {
-  private canvas: HTMLCanvasElement;
-  private gl: WebGLRenderingContext;
-  private program: WebGLProgram | null = null;
-  private texture: WebGLTexture | null = null;
-  private width: number = 0;
-  private height: number = 0;
+const SHARED_COLOR_MATH = `
+  const vec3 LUMA_COEFF = vec3(0.2126, 0.7152, 0.0722);
 
-  constructor(canvas: HTMLCanvasElement) {
-    this.canvas = canvas;
-    const gl = canvas.getContext('webgl', { preserveDrawingBuffer: true });
-    if (!gl) throw new Error("WebGL not supported");
-    this.gl = gl;
-    this.initShaders();
+  float luminance(vec3 c) {
+    return dot(c, LUMA_COEFF);
   }
 
-  private initShaders() {
-    const vsSource = `
-      attribute vec2 position;
-      attribute vec2 texCoord;
-      varying vec2 vTexCoord;
-      void main() {
-        gl_Position = vec4(position, 0.0, 1.0);
-        vTexCoord = texCoord;
-      }
-    `;
+  // Standard IEC 61966-2-1 sRGB -> Linear decode
+  vec3 srgbToLinear(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c / 12.92;
+    vec3 hi = pow(max((c + 0.055) / 1.055, vec3(0.00001)), vec3(2.4));
+    return mix(hi, lo, step(c, vec3(0.04045)));
+  }
 
-    /**
-     * ADVANCED CINEMATIC SHADER ENGINE v2.0
-     * Features:
-     * - ACES RRT Tone Mapping (Filmic Curve)
-     * - Channel Crosstalk (Matrix Mixing)
-     * - Luma-Weighted Saturation (Highlight Rolloff)
-     * - Skin Tone Protection Masking
-     * - Split Toning (Shadows/Highs)
-     * - Procedural Film Grain
-     */
-    const fsSource = `
-      precision mediump float;
-      varying vec2 vTexCoord;
-      uniform sampler2D u_image;
-      
-      // --- UNIFORMS ---
-      // Stats
-      uniform vec3 u_src_mean;
-      uniform vec3 u_src_std;
-      uniform vec3 u_tgt_mean;
-      uniform vec3 u_tgt_std;
-      uniform float u_mix_stats;
+  // Standard IEC 61966-2-1 Linear -> sRGB encode
+  vec3 linearToSrgb(vec3 c) {
+    c = clamp(c, 0.0, 1.0);
+    vec3 lo = c * 12.92;
+    vec3 hi = 1.055 * pow(max(c, vec3(0.00001)), vec3(1.0 / 2.4)) - 0.055;
+    return mix(hi, lo, step(c, vec3(0.0031308)));
+  }
 
-      // CDL
-      uniform vec3 u_lift;
-      uniform vec3 u_gamma;
-      uniform vec3 u_gain;
-      uniform float u_saturation;
-      uniform float u_temperature;
-      uniform float u_tint;
-      
-      // Cinematic
-      uniform float u_contrast;
-      uniform float u_vignette;
-      uniform float u_grain;
-      uniform float u_crosstalk;
-      uniform float u_sat_rolloff;
-      
-      // Split Tone
-      uniform vec3 u_shadow_tint;
-      uniform vec3 u_highlight_tint;
+  // Deterministic high-frequency hash for grain
+  float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
 
-      // --- UTILS ---
-      
-      const vec3 LUMA_COEFF = vec3(0.2126, 0.7152, 0.0722);
+  // ACES Filmic approximation (Narkowicz)
+  vec3 ACESFilm(vec3 x) {
+    float a = 2.51;
+    float b = 0.03;
+    float c = 2.43;
+    float d = 0.59;
+    float e = 0.14;
+    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
+  }
 
-      float luminance(vec3 c) {
-        return dot(c, LUMA_COEFF);
-      }
+  // Display-faithful filmic print curve (subtle Kodak-style toe + soft highlight shoulder).
+  // Deepens blacks gently for cinematic density while rolling off highlights smoothly.
+  vec3 applyFilmicRolloff(vec3 x) {
+    x = max(x, vec3(0.0));
+    float l = luminance(x);
+    // Soft shadow toe: deepens mid-lows/blacks cleanly without crushing detail
+    float toe = smoothstep(0.0, 0.22, l);
+    vec3 dense = x * mix(0.76, 1.0, toe);
+    // Smooth highlight shoulder above mid-gray
+    vec3 shoulder = ACESFilm(dense * 0.80) / ACESFilm(vec3(1.26));
+    float hiWeight = smoothstep(0.20, 1.00, l) * 0.82;
+    return clamp(mix(clamp(dense, 0.0, 1.0), clamp(shoulder, 0.0, 1.0), hiWeight), 0.0, 1.0);
+  }
 
-      // Pseudo-random for grain
-      float rand(vec2 co){
-        return fract(sin(dot(co.xy ,vec2(12.9898,78.233))) * 43758.5453);
-      }
+  // Multiplicative white balance preserves pure blacks and behaves naturally in linear light
+  vec3 adjustWhiteBalance(vec3 color, float temp, float tint) {
+    float rMul = clamp(1.0 + temp * 0.68, 0.72, 1.32);
+    float bMul = clamp(1.0 - temp * 0.68, 0.72, 1.32);
+    float gMul = clamp(1.0 + tint * 0.45, 0.78, 1.26);
+    vec3 wb = vec3(rMul, gMul, bMul);
+    float norm = dot(wb, LUMA_COEFF);
+    return color * (wb / max(norm, 0.001));
+  }
 
-      // ACES Tone Mapping (Approximation)
-      // Produces the "Movie" look: soft highlight rolloff, toe compression, desaturated brights
-      vec3 ACESFilm(vec3 x) {
-        float a = 2.51;
-        float b = 0.03;
-        float c = 2.43;
-        float d = 0.59;
-        float e = 0.14;
-        return clamp((x*(a*x+b))/(x*(c*x+d)+e), 0.0, 1.0);
-      }
+  // Luminance-anchored 2-way split toning in linear light.
+  // Creates clear cool/warm cinema hue separation without fogging blacks or blowing out whites.
+  vec3 applySplitToning(vec3 color, vec3 shadowTint, vec3 highlightTint) {
+    float lum = luminance(color);
+    // Zero-centered chromatic bias prevents tinting from raising/lowering exposure unnaturally
+    vec3 shChroma = shadowTint - vec3(luminance(shadowTint));
+    vec3 hiChroma = highlightTint - vec3(luminance(highlightTint));
 
-      vec3 adjust_temperature(vec3 color, float temp, float tint) {
-         // Warmth: Add Red, Remove Blue
-         color.r += temp;
-         color.b -= temp;
-         // Tint: Green vs Magenta
-         color.g += tint;
-         return color;
-      }
+    // Shadow mask opens just above pure black so blacks stay clean and inky
+    float shadowMask = smoothstep(0.002, 0.05, lum) * (1.0 - smoothstep(0.14, 0.48, lum));
+    // Highlight mask focuses on upper midtones and brights while sparing peak specular white
+    float highlightMask = smoothstep(0.20, 0.72, lum) * (1.0 - smoothstep(0.92, 1.08, lum));
 
-      // Channel Crosstalk: Simulates analog film dye layers interacting
-      // R affects G, G affects B, etc. Creates "muddy" but organic color mix.
-      vec3 apply_crosstalk(vec3 color, float amount) {
-          vec3 r = color * vec3(1.0, 0.0, 0.0);
-          vec3 g = color * vec3(0.0, 1.0, 0.0);
-          vec3 b = color * vec3(0.0, 0.0, 1.0);
-          
-          vec3 newCol = color;
-          // Matrix mixing
-          newCol.r = color.r + (color.g * 0.15 * amount);
-          newCol.g = color.g + (color.b * 0.15 * amount);
-          newCol.b = color.b + (color.r * 0.15 * amount);
-          
-          return mix(color, newCol, amount);
-      }
+    // Multiplicative tint preserves contrast ratios across shadow-to-highlight transitions
+    vec3 shGain = clamp(vec3(1.0) + shChroma * shadowMask * 6.5, vec3(0.65), vec3(1.40));
+    vec3 hiGain = clamp(vec3(1.0) + hiChroma * highlightMask * 4.4, vec3(0.68), vec3(1.36));
 
-      void main() {
-        vec4 texColor = texture2D(u_image, vTexCoord);
-        vec3 color = texColor.rgb;
+    // Small gentle linear offset gives deep shadows subtle atmospheric color density
+    vec3 shOffset = shadowTint * shadowMask * 0.34;
+    return max(color * shGain * hiGain + shOffset, vec3(0.0));
+  }
 
-        // 1. Statistical Transfer (Base Mood)
-        if (u_mix_stats > 0.0) {
-            vec3 statsColor = (color - u_src_mean) * (u_tgt_std / max(u_src_std, vec3(0.001))) + u_tgt_mean;
-            color = mix(color, statsColor, u_mix_stats);
-        }
+  // Tightened dye-layer crosstalk with row normalization to keep skin tones natural
+  vec3 applyCrosstalk(vec3 color, float amount) {
+    float k = clamp(amount, 0.0, 1.0) * 0.075;
+    vec3 mixed;
+    mixed.r = color.r * (1.0 - k) + color.g * k * 0.7 + color.b * k * 0.3;
+    mixed.g = color.g * (1.0 - k) + color.r * k * 0.5 + color.b * k * 0.5;
+    mixed.b = color.b * (1.0 - k) + color.g * k * 0.6 + color.r * k * 0.4;
+    return mix(color, mixed, clamp(amount, 0.0, 1.0));
+  }
 
-        // 2. Film Crosstalk (Analog feel)
-        color = apply_crosstalk(color, u_crosstalk);
+  // Smooth skin-tone hue detection in linear RGB
+  float detectSkin(vec3 c) {
+    float l = max(luminance(c), 0.001);
+    vec3 n = c / l;
+    float order = smoothstep(0.0, 0.25, n.r - n.g) * smoothstep(0.0, 0.22, n.g - n.b);
+    float range = smoothstep(0.03, 0.14, l) * (1.0 - smoothstep(0.75, 1.0, l));
+    return clamp(order * range, 0.0, 1.0);
+  }
+`;
 
-        // 3. Temperature / Tint (White Balance)
-        color = adjust_temperature(color, u_temperature, u_tint);
+// JS equivalents for Canvas 2D software fallback when WebGL is completely unavailable
+const clamp01 = (v: number): number => (v < 0 ? 0 : v > 1 ? 1 : v);
+const clampRange = (v: number, lo: number, hi: number): number =>
+  v < lo ? lo : v > hi ? hi : v;
+const smoothstep = (e0: number, e1: number, x: number): number => {
+  const t = clamp01((x - e0) / (e1 - e0));
+  return t * t * (3 - 2 * t);
+};
+const srgbToLin = (c: number): number => {
+  const v = clamp01(c);
+  return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+};
+const linToSrgb = (c: number): number => {
+  const v = clamp01(c);
+  return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
+};
+const acesScalar = (x: number): number => {
+  const num = x * (2.51 * x + 0.03);
+  const den = x * (2.43 * x + 0.59) + 0.14;
+  return clamp01(num / den);
+};
+const ACES_126 = acesScalar(1.26);
+const sampleLutCpu = (
+  lut: CubeLut,
+  rIn: number,
+  gIn: number,
+  bIn: number
+): [number, number, number] => {
+  const n = lut.size;
+  const maxIdx = n - 1;
+  const rn = clamp01((rIn - lut.domainMin[0]) / Math.max(lut.domainMax[0] - lut.domainMin[0], 1e-4)) * maxIdx;
+  const gn = clamp01((gIn - lut.domainMin[1]) / Math.max(lut.domainMax[1] - lut.domainMin[1], 1e-4)) * maxIdx;
+  const bn = clamp01((bIn - lut.domainMin[2]) / Math.max(lut.domainMax[2] - lut.domainMin[2], 1e-4)) * maxIdx;
 
-        // 4. CDL (Primary Grading) - Slope/Offset/Power
-        // Lift (Shadow offset), Gamma (Power), Gain (Multiply)
-        color = pow(max(color * u_gain + u_lift, 0.0), 1.0 / max(u_gamma, vec3(0.01)));
+  const r0 = Math.floor(rn);
+  const g0 = Math.floor(gn);
+  const b0 = Math.floor(bn);
+  const r1 = Math.min(r0 + 1, maxIdx);
+  const g1 = Math.min(g0 + 1, maxIdx);
+  const b1 = Math.min(b0 + 1, maxIdx);
+  const tr = rn - r0;
+  const tg = gn - g0;
+  const tb = bn - b0;
 
-        // 5. Split Toning
-        float lum = luminance(color);
-        // Add shadow tint to dark areas (cubic smoothstep for organic blend)
-        color += u_shadow_tint * (1.0 - smoothstep(0.0, 0.6, lum)) * 0.25;
-        // Add highlight tint to bright areas
-        color += u_highlight_tint * (smoothstep(0.4, 1.0, lum)) * 0.25;
+  const at = (r: number, g: number, b: number, c: number) =>
+    lut.data[(b * n * n + g * n + r) * 3 + c];
 
-        // 6. Filmic Saturation (Luma-Weighted)
-        // Film naturally loses saturation in highlights. Digital clips.
-        // We simulate film by reducing saturation as luma increases.
-        float gray = luminance(color);
-        
-        // Calculate saturation mask based on luminance
-        // u_sat_rolloff = 1.0 means heavy desaturation in highlights
-        float satMask = 1.0 - (smoothstep(0.6, 1.0, lum) * u_sat_rolloff * 0.6);
-        
-        // Skin Tone Protection:
-        // Detect skin hue (R > G > B). If skin, we want to KEEP saturation natural.
-        float skinFactor = 0.0;
-        if (color.r > color.g && color.g > color.b) {
-            // Rough approximation of skin vector
-            skinFactor = (color.r - color.b) * (color.r - color.g); 
-        }
-        skinFactor = clamp(skinFactor * 10.0, 0.0, 1.0);
-        
-        // Mix: If skin, ignore the rolloff. If sky/brights, apply rolloff.
-        float finalSat = u_saturation * mix(satMask, 1.0, skinFactor * 0.8);
-        
-        vec3 satColor = mix(vec3(gray), color, finalSat);
-        color = satColor;
+  const out: [number, number, number] = [0, 0, 0];
+  for (let c = 0; c < 3; c++) {
+    const c000 = at(r0, g0, b0, c);
+    const c100 = at(r1, g0, b0, c);
+    const c010 = at(r0, g1, b0, c);
+    const c110 = at(r1, g1, b0, c);
+    const c001 = at(r0, g0, b1, c);
+    const c101 = at(r1, g0, b1, c);
+    const c011 = at(r0, g1, b1, c);
+    const c111 = at(r1, g1, b1, c);
+    const c00 = c000 + (c100 - c000) * tr;
+    const c10 = c010 + (c110 - c010) * tr;
+    const c01 = c001 + (c101 - c001) * tr;
+    const c11 = c011 + (c111 - c011) * tr;
+    const c0 = c00 + (c10 - c00) * tg;
+    const c1 = c01 + (c11 - c01) * tg;
+    out[c] = c0 + (c1 - c0) * tb;
+  }
+  return out;
+};
+const hash12Cpu = (px: number, py: number): number => {
+  let x = (px * 0.1031) % 1;
+  let y = (py * 0.1031) % 1;
+  let z = (px * 0.1031) % 1;
+  if (x < 0) x += 1;
+  if (y < 0) y += 1;
+  if (z < 0) z += 1;
+  const d = x * (y + 33.33) + y * (z + 33.33) + z * (x + 33.33);
+  const f = ((x + d) + (y + d)) * (z + d);
+  const res = f % 1;
+  return res < 0 ? res + 1 : res;
+};
 
-        // 7. S-Curve Contrast
-        // Center contrast around 0.5 gray
-        vec3 contrastColor = (color - 0.5) * (1.0 + u_contrast * 0.6) + 0.5;
-        color = mix(color, contrastColor, 0.8); // Blend
+type BackendMode = 'webgl2' | 'webgl1' | '2d';
 
-        // 8. ACES Tone Mapping (The "Film Look" Curve)
-        color = ACESFilm(color);
+export class WebGLRenderer {
+  private outputCanvas: HTMLCanvasElement;
+  private gl: WebGLRenderingContext | WebGL2RenderingContext | null = null;
+  private ctx2d: CanvasRenderingContext2D | null = null;
+  private mode: BackendMode = '2d';
+  private program: WebGLProgram | null = null;
+  private imageTexture: WebGLTexture | null = null;
+  private defaultLutTexture: WebGLTexture | null = null;
+  private lutTexture: WebGLTexture | null = null;
+  private loadedLutId: string | null = null;
+  private width = 0;
+  private height = 0;
 
-        // 9. Vignette (Natural Lens Falloff)
-        if (u_vignette > 0.0) {
-            vec2 uv = vTexCoord * (1.0 - vTexCoord.yx);
-            float vig = uv.x * uv.y * 15.0; 
-            vig = pow(vig, u_vignette);
-            color *= clamp(vig, 0.0, 1.0);
-        }
+  constructor(canvas: HTMLCanvasElement) {
+    this.outputCanvas = canvas;
 
-        // 10. Film Grain (Soft Light Blend)
-        if (u_grain > 0.0) {
-            float noise = rand(vTexCoord + fract(u_saturation));
-            vec3 grainLayer = vec3(noise);
-            // Soft Light formula: (1-2a)b^2 + 2ab
-            // Simplified mix for performance:
-            color = mix(color, color + (grainLayer - 0.5) * 0.2, u_grain * 0.5);
-        }
+    // 1. Try WebGL2 (native TEXTURE_3D LUT support)
+    if (this.tryInitWebGL('webgl2', canvas)) {
+      this.mode = 'webgl2';
+      return;
+    }
 
-        gl_FragColor = vec4(color, texColor.a);
-      }
-    `;
+    // 2. Try WebGL1 on a fresh canvas (avoids locked context state if WebGL2 failed shader link)
+    const fallbackGlCanvas = document.createElement('canvas');
+    if (this.tryInitWebGL('webgl', fallbackGlCanvas) || this.tryInitWebGL('experimental-webgl', fallbackGlCanvas)) {
+      this.outputCanvas = fallbackGlCanvas;
+      this.mode = 'webgl1';
+      return;
+    }
+
+    // 3. Always-working Canvas 2D software fallback with identical linear-light math
+    const fallback2dCanvas = document.createElement('canvas');
+    const ctx = fallback2dCanvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) {
+      throw new Error('Could not initialize any graphics context.');
+    }
+    this.outputCanvas = fallback2dCanvas;
+    this.ctx2d = ctx;
+    this.mode = '2d';
+  }
+
+  public get backendName(): string {
+    return this.mode === 'webgl2'
+      ? 'WebGL2'
+      : this.mode === 'webgl1'
+      ? 'WebGL1'
+      : 'Software 2D';
+  }
+
+  public toDataURL(type = 'image/jpeg', quality = 0.95): string {
+    return this.outputCanvas.toDataURL(type, quality);
+  }
+
+  private tryInitWebGL(
+    contextId: 'webgl2' | 'webgl' | 'experimental-webgl',
+    canvas: HTMLCanvasElement
+  ): boolean {
+    let ctx: RenderingContext | null = null;
+    try {
+      ctx = canvas.getContext(contextId, {
+        preserveDrawingBuffer: true,
+        premultipliedAlpha: false,
+      });
+    } catch {
+      return false;
+    }
+
+    if (!ctx) return false;
+    const isWebGL2 = contextId === 'webgl2';
+    this.gl = ctx as WebGLRenderingContext | WebGL2RenderingContext;
+    this.outputCanvas = canvas;
+
+    try {
+      this.initShaders(isWebGL2);
+      this.initDefaultLutTexture(isWebGL2);
+      return true;
+    } catch (err) {
+      console.warn(`${contextId} shader setup failed, trying fallback:`, err);
+      this.gl = null;
+      this.program = null;
+      return false;
+    }
+  }
+
+  private initShaders(isWebGL2: boolean) {
+    if (!this.gl) throw new Error('Missing GL context');
+
+    // Note: #version 300 es MUST start at line 1, column 1 with zero leading whitespace.
+    const vsSource = isWebGL2
+      ? `#version 300 es
+in vec2 position;
+in vec2 texCoord;
+out vec2 vTexCoord;
+void main() {
+  gl_Position = vec4(position, 0.0, 1.0);
+  vTexCoord = texCoord;
+}`
+      : `attribute vec2 position;
+attribute vec2 texCoord;
+varying vec2 vTexCoord;
+void main() {
+  gl_Position = vec4(position, 0.0, 1.0);
+  vTexCoord = texCoord;
+}`;
+
+    const lutSamplingHelper = isWebGL2
+      ? `uniform sampler3D u_lut3d;
+vec3 sampleLut(vec3 srgbColor, float lutSize, vec3 dMin, vec3 dMax) {
+  vec3 norm = clamp((srgbColor - dMin) / max(dMax - dMin, vec3(0.0001)), 0.0, 1.0);
+  vec3 coord = (norm * (lutSize - 1.0) + 0.5) / lutSize;
+  return texture(u_lut3d, coord).rgb;
+}`
+      : `uniform sampler2D u_lut2d;
+vec3 sampleLut(vec3 srgbColor, float lutSize, vec3 dMin, vec3 dMax) {
+  vec3 norm = clamp((srgbColor - dMin) / max(dMax - dMin, vec3(0.0001)), 0.0, 1.0);
+  float slice = norm.b * (lutSize - 1.0);
+  float slice0 = floor(slice);
+  float slice1 = min(slice0 + 1.0, lutSize - 1.0);
+  float t = slice - slice0;
+
+  float atlasWidth = lutSize * lutSize;
+  float uBase = (norm.r * (lutSize - 1.0) + 0.5) / atlasWidth;
+  float u0 = uBase + slice0 / lutSize;
+  float u1 = uBase + slice1 / lutSize;
+  float v = (norm.g * (lutSize - 1.0) + 0.5) / lutSize;
+
+  vec3 c0 = texture2D(u_lut2d, vec2(u0, v)).rgb;
+  vec3 c1 = texture2D(u_lut2d, vec2(u1, v)).rgb;
+  return mix(c0, c1, t);
+}`;
+
+    const highpSupport = this.gl.getShaderPrecisionFormat(
+      this.gl.FRAGMENT_SHADER,
+      this.gl.HIGH_FLOAT
+    );
+    const floatPrec = highpSupport && highpSupport.precision > 0 ? 'highp' : 'mediump';
+
+    const fsHeader = isWebGL2
+      ? `#version 300 es
+precision ${floatPrec} float;
+precision lowp sampler3D;
+in vec2 vTexCoord;
+out vec4 outColor;
+#define SAMPLE_TEX(tex, uv) texture(tex, uv)`
+      : `precision ${floatPrec} float;
+varying vec2 vTexCoord;
+#define SAMPLE_TEX(tex, uv) texture2D(tex, uv)`;
+
+    const fsOutput = isWebGL2
+      ? `outColor = vec4(clamp(displayColor, 0.0, 1.0), texColor.a);`
+      : `gl_FragColor = vec4(clamp(displayColor, 0.0, 1.0), texColor.a);`;
+
+    // Starts directly with fsHeader so #version 300 es is on line 1, column 1
+    const fsSource = `${fsHeader}
+
+uniform sampler2D u_image;
+uniform vec2 u_resolution;
+
+uniform vec3 u_src_mean;
+uniform vec3 u_src_std;
+uniform vec3 u_tgt_mean;
+uniform vec3 u_tgt_std;
+uniform float u_mix_stats;
+
+uniform vec3 u_lift;
+uniform vec3 u_gamma;
+uniform vec3 u_gain;
+uniform float u_exposure;
+uniform float u_saturation;
+uniform float u_temperature;
+uniform float u_tint;
+
+uniform float u_contrast;
+uniform float u_vignette;
+uniform float u_grain;
+uniform float u_grain_seed;
+uniform float u_crosstalk;
+uniform float u_sat_rolloff;
+
+uniform vec3 u_shadow_tint;
+uniform vec3 u_highlight_tint;
+
+uniform float u_has_lut;
+uniform float u_lut_size;
+uniform vec3 u_lut_domain_min;
+uniform vec3 u_lut_domain_max;
+
+uniform float u_look_mix;
+
+${SHARED_COLOR_MATH}
+${lutSamplingHelper}
+
+void main() {
+  vec4 texColor = SAMPLE_TEX(u_image, vTexCoord);
+
+  // 1. Decode sRGB -> Linear working space
+  vec3 baseLinear = srgbToLinear(texColor.rgb);
+
+  // 2. Apply auto-exposure trim to baseline so Auto-Balanced retains exposure correction
+  vec3 exposedBase = max(baseLinear * exp2(u_exposure), vec3(0.0));
+  vec3 color = exposedBase;
+
+  // 3. Statistical reference match (linear domain, clamped ratios avoid clipping/noise)
+  if (u_mix_stats > 0.001) {
+    vec3 ratio = clamp(u_tgt_std / max(u_src_std, vec3(0.015)), vec3(0.45), vec3(2.15));
+    vec3 statsColor = max((color - u_src_mean) * ratio + u_tgt_mean, vec3(0.0));
+    color = mix(color, statsColor, clamp(u_mix_stats, 0.0, 1.0));
+  }
+
+  // 4. Tightened dye crosstalk (linear)
+  if (u_crosstalk > 0.001) {
+    color = applyCrosstalk(color, u_crosstalk);
+  }
+
+  // 5. Multiplicative white balance (linear)
+  if (abs(u_temperature) > 0.0005 || abs(u_tint) > 0.0005) {
+    color = adjustWhiteBalance(color, u_temperature, u_tint);
+  }
+
+  // 6. Calibrated CDL (Slope / Offset / Power in linear, shadow-weighted lift)
+  float preLum = luminance(color);
+  float liftMask = 1.0 - smoothstep(0.0, 0.55, preLum);
+  color = max(color * u_gain + u_lift * 0.52 * liftMask, vec3(0.00001));
+  color = pow(color, 1.0 / clamp(u_gamma, vec3(0.45), vec3(2.2)));
+
+  // 7. Luminance-anchored cinematic split toning (cool/warm hue contrast without mud)
+  color = applySplitToning(color, u_shadow_tint, u_highlight_tint);
+
+  // 8. Luma-weighted saturation with highlight rolloff & skin-tone protection
+  float postLum = luminance(color);
+  float satMask = 1.0 - (smoothstep(0.42, 1.0, postLum) * u_sat_rolloff * 0.48);
+  float skinFactor = detectSkin(color);
+  float finalSat = mix(u_saturation * satMask, mix(1.0, u_saturation, 0.65), skinFactor * 0.72);
+  color = max(mix(vec3(postLum), color, finalSat), vec3(0.0));
+
+  // 9. Log-pivot contrast anchored at 18% middle gray (linear)
+  if (abs(u_contrast) > 0.001) {
+    float expContrast = clamp(1.0 + u_contrast * 0.78, 0.65, 1.75);
+    color = max(0.18 * pow(max(color / 0.18, vec3(0.00001)), vec3(expContrast)), vec3(0.0));
+  }
+
+  // 10. Optional .cube 3D LUT (applied in display sRGB domain for exact LUT fidelity)
+  if (u_has_lut > 0.5) {
+    vec3 lutInSrgb = linearToSrgb(color);
+    vec3 lutOutSrgb = sampleLut(lutInSrgb, u_lut_size, u_lut_domain_min, u_lut_domain_max);
+    color = srgbToLinear(lutOutSrgb);
+  }
+
+  // 11. Blend full look against exposure-trimmed neutral base
+  vec3 gradedLinear = mix(exposedBase, color, clamp(u_look_mix, 0.0, 1.0));
+
+  // 12. Subtle filmic print toe + highlight shoulder (skip heavy curve when custom .cube LUT controls it)
+  vec3 mappedLinear = u_has_lut > 0.5
+    ? clamp(gradedLinear, 0.0, 1.0)
+    : mix(clamp(gradedLinear, 0.0, 1.0), applyFilmicRolloff(gradedLinear), clamp(u_look_mix, 0.35, 1.0));
+
+  // 13. Subtle lens vignette (attenuated in linear so corners hold texture)
+  if (u_vignette > 0.001) {
+    vec2 centered = (vTexCoord - 0.5) * 1.4142135;
+    float dist2 = dot(centered, centered);
+    float vig = 1.0 - clamp(dist2 * u_vignette * 0.48, 0.0, 0.58);
+    mappedLinear *= mix(1.0, vig, clamp(u_look_mix, 0.35, 1.0));
+  }
+
+  // 14. Encode Linear -> sRGB for display and export
+  vec3 displayColor = linearToSrgb(clamp(mappedLinear, 0.0, 1.0));
+
+  // 15. Deterministic, extreme-attenuated film grain
+  if (u_grain > 0.001) {
+    float displayLum = luminance(displayColor);
+    float grainMask = smoothstep(0.03, 0.24, displayLum) * (1.0 - smoothstep(0.76, 0.97, displayLum));
+    vec2 grainCoord = floor(vTexCoord * u_resolution) + vec2(u_grain_seed * 173.1, u_grain_seed * 97.7);
+    float g1 = hash12(grainCoord) - 0.5;
+    float g2 = hash12(grainCoord * 0.5 + 19.3) - 0.5;
+    float organicNoise = (g1 * 0.72 + g2 * 0.28) * 0.11;
+    displayColor += vec3(organicNoise) * u_grain * grainMask * clamp(u_look_mix, 0.4, 1.0);
+  }
+
+  ${fsOutput}
+}`;
 
     const vs = this.compileShader(this.gl.VERTEX_SHADER, vsSource);
     const fs = this.compileShader(this.gl.FRAGMENT_SHADER, fsSource);
-    
-    this.program = this.gl.createProgram();
-    if (!this.program || !vs || !fs) return;
-    
-    this.gl.attachShader(this.program, vs);
-    this.gl.attachShader(this.program, fs);
-    this.gl.linkProgram(this.program);
 
+    if (!vs || !fs) {
+      throw new Error('Shader compilation failed.');
+    }
+
+    const program = this.gl.createProgram();
+    if (!program) {
+      throw new Error('Could not create WebGL program.');
+    }
+
+    this.gl.attachShader(program, vs);
+    this.gl.attachShader(program, fs);
+    this.gl.linkProgram(program);
+
+    if (!this.gl.getProgramParameter(program, this.gl.LINK_STATUS)) {
+      const log = this.gl.getProgramInfoLog(program);
+      this.gl.deleteProgram(program);
+      throw new Error(`Shader link failed: ${log}`);
+    }
+
+    this.program = program;
     this.gl.useProgram(this.program);
     this.setupBuffers();
   }
 
   private compileShader(type: number, source: string) {
+    if (!this.gl) return null;
     const shader = this.gl.createShader(type);
     if (!shader) return null;
     this.gl.shaderSource(shader, source);
     this.gl.compileShader(shader);
     if (!this.gl.getShaderParameter(shader, this.gl.COMPILE_STATUS)) {
       console.error('Shader compile failed:', this.gl.getShaderInfoLog(shader));
+      this.gl.deleteShader(shader);
       return null;
     }
     return shader;
   }
 
   private setupBuffers() {
-    if (!this.program) return;
-    
+    if (!this.gl || !this.program) return;
+
     const vertices = new Float32Array([
-      -1.0, -1.0,  0.0, 1.0,
-       1.0, -1.0,  1.0, 1.0,
-      -1.0,  1.0,  0.0, 0.0,
-       1.0,  1.0,  1.0, 0.0,
+      -1.0, -1.0, 0.0, 1.0,
+       1.0, -1.0, 1.0, 1.0,
+      -1.0,  1.0, 0.0, 0.0,
+       1.0,  1.0, 1.0, 0.0,
     ]);
 
     const vbuffer = this.gl.createBuffer();
@@ -249,33 +549,229 @@ export class WebGLRenderer {
     this.gl.enableVertexAttribArray(texLoc);
   }
 
-  public render(image: HTMLImageElement, params: GradeParams) {
-    if (!this.program) return;
-    
-    // Resize to max 4K or Native for performance/quality balance
-    if (this.width !== image.naturalWidth || this.height !== image.naturalHeight) {
-        this.width = image.naturalWidth;
-        this.height = image.naturalHeight;
-        this.canvas.width = this.width;
-        this.canvas.height = this.height;
-        this.gl.viewport(0, 0, this.width, this.height);
+  private initDefaultLutTexture(isWebGL2: boolean) {
+    if (!this.gl) return;
+    const texture = this.gl.createTexture();
+    if (!texture) return;
+
+    // 2x2x2 identity LUT (8 RGBA pixels) so unit 1 always holds a valid, complete
+    // TEXTURE_3D (WebGL2) or TEXTURE_2D (WebGL1) matching the shader's sampler type.
+    const identity = new Uint8Array([
+      0, 0, 0, 255,     255, 0, 0, 255,
+      0, 255, 0, 255,   255, 255, 0, 255,
+      0, 0, 255, 255,   255, 0, 255, 255,
+      0, 255, 255, 255, 255, 255, 255, 255,
+    ]);
+
+    this.gl.pixelStorei(this.gl.UNPACK_ALIGNMENT, 1);
+    this.gl.pixelStorei(this.gl.UNPACK_FLIP_Y_WEBGL, false);
+    this.gl.activeTexture(this.gl.TEXTURE1);
+
+    if (isWebGL2) {
+      const gl2 = this.gl as WebGL2RenderingContext;
+      gl2.bindTexture(gl2.TEXTURE_3D, texture);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_WRAP_S, gl2.CLAMP_TO_EDGE);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_WRAP_T, gl2.CLAMP_TO_EDGE);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_WRAP_R, gl2.CLAMP_TO_EDGE);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_MIN_FILTER, gl2.LINEAR);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_MAG_FILTER, gl2.LINEAR);
+      gl2.texImage3D(
+        gl2.TEXTURE_3D,
+        0,
+        gl2.RGBA,
+        2,
+        2,
+        2,
+        0,
+        gl2.RGBA,
+        gl2.UNSIGNED_BYTE,
+        identity
+      );
+    } else {
+      // 4x2 2D strip atlas for 2^3 identity LUT
+      const atlas = new Uint8Array([
+        0, 0, 0, 255,   255, 0, 0, 255,   0, 0, 255, 255,   255, 0, 255, 255,
+        0, 255, 0, 255, 255, 255, 0, 255, 0, 255, 255, 255, 255, 255, 255, 255,
+      ]);
+      this.gl.bindTexture(this.gl.TEXTURE_2D, texture);
+      this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_S, this.gl.CLAMP_TO_EDGE);
+      this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_T, this.gl.CLAMP_TO_EDGE);
+      this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.LINEAR);
+      this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, this.gl.LINEAR);
+      this.gl.texImage2D(
+        this.gl.TEXTURE_2D,
+        0,
+        this.gl.RGBA,
+        4,
+        2,
+        0,
+        this.gl.RGBA,
+        this.gl.UNSIGNED_BYTE,
+        atlas
+      );
     }
 
-    if (!this.texture) {
-        this.texture = this.gl.createTexture();
+    this.defaultLutTexture = texture;
+  }
+
+  private ensureLutTexture(lut: CubeLut) {
+    if (!this.gl) return;
+    if (this.lutTexture && this.loadedLutId === lut.id) return;
+
+    if (this.lutTexture) {
+      this.gl.deleteTexture(this.lutTexture);
+      this.lutTexture = null;
     }
-    this.gl.bindTexture(this.gl.TEXTURE_2D, this.texture);
+
+    const rgba = packLutToRgba8(lut);
+    const texture = this.gl.createTexture();
+    if (!texture) return;
+
+    if (this.mode === 'webgl2') {
+      const gl2 = this.gl as WebGL2RenderingContext;
+      gl2.activeTexture(gl2.TEXTURE1);
+      gl2.bindTexture(gl2.TEXTURE_3D, texture);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_WRAP_S, gl2.CLAMP_TO_EDGE);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_WRAP_T, gl2.CLAMP_TO_EDGE);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_WRAP_R, gl2.CLAMP_TO_EDGE);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_MIN_FILTER, gl2.LINEAR);
+      gl2.texParameteri(gl2.TEXTURE_3D, gl2.TEXTURE_MAG_FILTER, gl2.LINEAR);
+      gl2.texImage3D(
+        gl2.TEXTURE_3D,
+        0,
+        gl2.RGBA,
+        lut.size,
+        lut.size,
+        lut.size,
+        0,
+        gl2.RGBA,
+        gl2.UNSIGNED_BYTE,
+        rgba
+      );
+    } else {
+      const n = lut.size;
+      const atlasWidth = n * n;
+      const atlas = new Uint8Array(atlasWidth * n * 4);
+      for (let b = 0; b < n; b++) {
+        for (let g = 0; g < n; g++) {
+          for (let r = 0; r < n; r++) {
+            const srcIdx = (b * n * n + g * n + r) * 4;
+            const dstIdx = (g * atlasWidth + b * n + r) * 4;
+            atlas[dstIdx] = rgba[srcIdx];
+            atlas[dstIdx + 1] = rgba[srcIdx + 1];
+            atlas[dstIdx + 2] = rgba[srcIdx + 2];
+            atlas[dstIdx + 3] = 255;
+          }
+        }
+      }
+
+      const gl1 = this.gl;
+      gl1.activeTexture(gl1.TEXTURE1);
+      gl1.bindTexture(gl1.TEXTURE_2D, texture);
+      gl1.texParameteri(gl1.TEXTURE_2D, gl1.TEXTURE_WRAP_S, gl1.CLAMP_TO_EDGE);
+      gl1.texParameteri(gl1.TEXTURE_2D, gl1.TEXTURE_WRAP_T, gl1.CLAMP_TO_EDGE);
+      gl1.texParameteri(gl1.TEXTURE_2D, gl1.TEXTURE_MIN_FILTER, gl1.LINEAR);
+      gl1.texParameteri(gl1.TEXTURE_2D, gl1.TEXTURE_MAG_FILTER, gl1.LINEAR);
+      gl1.texImage2D(
+        gl1.TEXTURE_2D,
+        0,
+        gl1.RGBA,
+        atlasWidth,
+        n,
+        0,
+        gl1.RGBA,
+        gl1.UNSIGNED_BYTE,
+        atlas
+      );
+    }
+
+    this.lutTexture = texture;
+    this.loadedLutId = lut.id;
+  }
+
+  public render(image: HTMLImageElement, params: GradeParams) {
+    const targetW = image.naturalWidth || image.width;
+    const targetH = image.naturalHeight || image.height;
+    if (targetW === 0 || targetH === 0) return;
+
+    if (this.mode === '2d' || !this.gl || !this.program) {
+      this.renderSoftware2D(image, targetW, targetH, params);
+      return;
+    }
+
+    if (this.width !== targetW || this.height !== targetH) {
+      this.width = targetW;
+      this.height = targetH;
+      this.outputCanvas.width = this.width;
+      this.outputCanvas.height = this.height;
+      this.gl.viewport(0, 0, this.width, this.height);
+    }
+
+    // Drain any prior GL error before drawing
+    while (this.gl.getError() !== this.gl.NO_ERROR) {
+      // clear queue
+    }
+
+    this.gl.useProgram(this.program);
+    this.gl.pixelStorei(this.gl.UNPACK_ALIGNMENT, 1);
+    this.gl.pixelStorei(this.gl.UNPACK_FLIP_Y_WEBGL, false);
+
+    if (!this.imageTexture) {
+      this.imageTexture = this.gl.createTexture();
+    }
+    this.gl.activeTexture(this.gl.TEXTURE0);
+    this.gl.bindTexture(this.gl.TEXTURE_2D, this.imageTexture);
     this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_S, this.gl.CLAMP_TO_EDGE);
     this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_WRAP_T, this.gl.CLAMP_TO_EDGE);
     this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MIN_FILTER, this.gl.LINEAR);
     this.gl.texParameteri(this.gl.TEXTURE_2D, this.gl.TEXTURE_MAG_FILTER, this.gl.LINEAR);
-    this.gl.texImage2D(this.gl.TEXTURE_2D, 0, this.gl.RGBA, this.gl.RGBA, this.gl.UNSIGNED_BYTE, image);
+    this.gl.texImage2D(
+      this.gl.TEXTURE_2D,
+      0,
+      this.gl.RGBA,
+      this.gl.RGBA,
+      this.gl.UNSIGNED_BYTE,
+      image
+    );
 
-    const uLoc = (name: string) => this.gl.getUniformLocation(this.program!, name);
+    const uLoc = (name: string) => this.gl!.getUniformLocation(this.program!, name);
+    this.gl.uniform1i(uLoc('u_image'), 0);
+    this.gl.uniform2f(uLoc('u_resolution'), this.width, this.height);
 
-    // Stats
-    const srcMean = params.sourceStats?.mean || [0.5, 0.5, 0.5];
-    const srcStd = params.sourceStats?.std || [0.2, 0.2, 0.2];
+    // Always bind unit 1 to a valid LUT texture and explicitly assign its uniform
+    // so sampler2D (unit 0) and sampler3D (unit 1) never collide in WebGL2.
+    this.gl.activeTexture(this.gl.TEXTURE1);
+    if (params.lut) {
+      this.ensureLutTexture(params.lut);
+      if (this.mode === 'webgl2') {
+        const gl2 = this.gl as WebGL2RenderingContext;
+        gl2.bindTexture(gl2.TEXTURE_3D, this.lutTexture);
+        this.gl.uniform1i(uLoc('u_lut3d'), 1);
+      } else {
+        this.gl.bindTexture(this.gl.TEXTURE_2D, this.lutTexture);
+        this.gl.uniform1i(uLoc('u_lut2d'), 1);
+      }
+      this.gl.uniform1f(uLoc('u_has_lut'), 1.0);
+      this.gl.uniform1f(uLoc('u_lut_size'), params.lut.size);
+      this.gl.uniform3fv(uLoc('u_lut_domain_min'), params.lut.domainMin);
+      this.gl.uniform3fv(uLoc('u_lut_domain_max'), params.lut.domainMax);
+    } else {
+      if (this.mode === 'webgl2') {
+        const gl2 = this.gl as WebGL2RenderingContext;
+        gl2.bindTexture(gl2.TEXTURE_3D, this.defaultLutTexture);
+        this.gl.uniform1i(uLoc('u_lut3d'), 1);
+      } else {
+        this.gl.bindTexture(this.gl.TEXTURE_2D, this.defaultLutTexture);
+        this.gl.uniform1i(uLoc('u_lut2d'), 1);
+      }
+      this.gl.uniform1f(uLoc('u_has_lut'), 0.0);
+      this.gl.uniform1f(uLoc('u_lut_size'), 2.0);
+      this.gl.uniform3fv(uLoc('u_lut_domain_min'), [0, 0, 0]);
+      this.gl.uniform3fv(uLoc('u_lut_domain_max'), [1, 1, 1]);
+    }
+
+    const srcMean = params.sourceStats?.mean || [0.214, 0.214, 0.214];
+    const srcStd = params.sourceStats?.std || [0.18, 0.18, 0.18];
     const tgtMean = params.targetStats?.mean || srcMean;
     const tgtStd = params.targetStats?.std || srcStd;
 
@@ -285,25 +781,262 @@ export class WebGLRenderer {
     this.gl.uniform3fv(uLoc('u_tgt_std'), tgtStd);
     this.gl.uniform1f(uLoc('u_mix_stats'), params.mix);
 
-    // CDL
     this.gl.uniform3fv(uLoc('u_lift'), params.lift);
     this.gl.uniform3fv(uLoc('u_gamma'), params.gamma);
     this.gl.uniform3fv(uLoc('u_gain'), params.gain);
+    this.gl.uniform1f(uLoc('u_exposure'), params.exposure);
     this.gl.uniform1f(uLoc('u_saturation'), params.saturation);
     this.gl.uniform1f(uLoc('u_temperature'), params.temperature);
     this.gl.uniform1f(uLoc('u_tint'), params.tint);
-    
-    // Cinematic
+
     this.gl.uniform1f(uLoc('u_contrast'), params.contrast);
     this.gl.uniform1f(uLoc('u_vignette'), params.vignette);
     this.gl.uniform1f(uLoc('u_grain'), params.grain);
+    this.gl.uniform1f(uLoc('u_grain_seed'), params.grainSeed);
     this.gl.uniform1f(uLoc('u_crosstalk'), params.crosstalk);
     this.gl.uniform1f(uLoc('u_sat_rolloff'), params.satRolloff);
-    
-    // Split
+
     this.gl.uniform3fv(uLoc('u_shadow_tint'), params.shadowTint);
     this.gl.uniform3fv(uLoc('u_highlight_tint'), params.highlightTint);
+    this.gl.uniform1f(uLoc('u_look_mix'), params.mixStrength);
 
+    this.gl.clearColor(0, 0, 0, 1);
+    this.gl.clear(this.gl.COLOR_BUFFER_BIT);
     this.gl.drawArrays(this.gl.TRIANGLE_STRIP, 0, 4);
+
+    // If a driver reports a GL error during draw, transparently switch to the 2D fallback
+    const glErr = this.gl.getError();
+    if (glErr !== this.gl.NO_ERROR) {
+      console.warn('WebGL draw error, falling back to Canvas 2D:', glErr);
+      const fallbackCanvas = document.createElement('canvas');
+      const ctx = fallbackCanvas.getContext('2d', { willReadFrequently: true });
+      if (ctx) {
+        this.outputCanvas = fallbackCanvas;
+        this.ctx2d = ctx;
+        this.mode = '2d';
+        this.gl = null;
+        this.renderSoftware2D(image, targetW, targetH, params);
+      }
+    }
+  }
+
+  private renderSoftware2D(
+    image: HTMLImageElement,
+    width: number,
+    height: number,
+    params: GradeParams
+  ) {
+    if (!this.ctx2d) {
+      this.ctx2d = this.outputCanvas.getContext('2d', { willReadFrequently: true });
+    }
+    const ctx = this.ctx2d;
+    if (!ctx) return;
+
+    this.width = width;
+    this.height = height;
+    this.outputCanvas.width = width;
+    this.outputCanvas.height = height;
+
+    ctx.drawImage(image, 0, 0, width, height);
+    const imgData = ctx.getImageData(0, 0, width, height);
+    const data = imgData.data;
+
+    const expMul = Math.pow(2, params.exposure);
+    const srcMean = params.sourceStats?.mean || [0.214, 0.214, 0.214];
+    const srcStd = params.sourceStats?.std || [0.18, 0.18, 0.18];
+    const tgtMean = params.targetStats?.mean || srcMean;
+    const tgtStd = params.targetStats?.std || srcStd;
+    const ratioR = clampRange(tgtStd[0] / Math.max(srcStd[0], 0.015), 0.45, 2.15);
+    const ratioG = clampRange(tgtStd[1] / Math.max(srcStd[1], 0.015), 0.45, 2.15);
+    const ratioB = clampRange(tgtStd[2] / Math.max(srcStd[2], 0.015), 0.45, 2.15);
+    const mixStats = clamp01(params.mix);
+    const useStats = mixStats > 0.001;
+
+    const kCross = clamp01(params.crosstalk) * 0.075;
+    const crossAmt = clamp01(params.crosstalk);
+    const rMul = clampRange(1 + params.temperature * 0.68, 0.72, 1.32);
+    const bMul = clampRange(1 - params.temperature * 0.68, 0.72, 1.32);
+    const gMul = clampRange(1 + params.tint * 0.45, 0.78, 1.26);
+    const wbNorm = Math.max(0.2126 * rMul + 0.7152 * gMul + 0.0722 * bMul, 0.001);
+    const wbR = rMul / wbNorm;
+    const wbG = gMul / wbNorm;
+    const wbB = bMul / wbNorm;
+    const useWb = Math.abs(params.temperature) > 0.0005 || Math.abs(params.tint) > 0.0005;
+
+    const shLuma = 0.2126 * params.shadowTint[0] + 0.7152 * params.shadowTint[1] + 0.0722 * params.shadowTint[2];
+    const shCR = params.shadowTint[0] - shLuma;
+    const shCG = params.shadowTint[1] - shLuma;
+    const shCB = params.shadowTint[2] - shLuma;
+    const hiLuma = 0.2126 * params.highlightTint[0] + 0.7152 * params.highlightTint[1] + 0.0722 * params.highlightTint[2];
+    const hiCR = params.highlightTint[0] - hiLuma;
+    const hiCG = params.highlightTint[1] - hiLuma;
+    const hiCB = params.highlightTint[2] - hiLuma;
+
+    const invGR = 1 / clampRange(params.gamma[0], 0.45, 2.2);
+    const invGG = 1 / clampRange(params.gamma[1], 0.45, 2.2);
+    const invGB = 1 / clampRange(params.gamma[2], 0.45, 2.2);
+    const expContrast = clampRange(1 + params.contrast * 0.78, 0.65, 1.75);
+    const useContrast = Math.abs(params.contrast) > 0.001;
+    const lookMix = clamp01(params.mixStrength);
+    const curveMix = clampRange(lookMix, 0.35, 1);
+    const vigLookMix = clampRange(lookMix, 0.35, 1);
+    const grainLookMix = clampRange(lookMix, 0.4, 1);
+    const seedX = params.grainSeed * 173.1;
+    const seedY = params.grainSeed * 97.7;
+
+    for (let y = 0; y < height; y++) {
+      const cy = (y / height - 0.5) * 1.4142135;
+      for (let x = 0; x < width; x++) {
+        const idx = (y * width + x) * 4;
+        const br = srgbToLin(data[idx] / 255);
+        const bg = srgbToLin(data[idx + 1] / 255);
+        const bb = srgbToLin(data[idx + 2] / 255);
+
+        const er = Math.max(br * expMul, 0);
+        const eg = Math.max(bg * expMul, 0);
+        const eb = Math.max(bb * expMul, 0);
+
+        let r = er;
+        let g = eg;
+        let b = eb;
+
+        if (useStats) {
+          const sr = Math.max((r - srcMean[0]) * ratioR + tgtMean[0], 0);
+          const sg = Math.max((g - srcMean[1]) * ratioG + tgtMean[1], 0);
+          const sb = Math.max((b - srcMean[2]) * ratioB + tgtMean[2], 0);
+          r += (sr - r) * mixStats;
+          g += (sg - g) * mixStats;
+          b += (sb - b) * mixStats;
+        }
+
+        if (crossAmt > 0.001) {
+          const mr = r * (1 - kCross) + g * kCross * 0.7 + b * kCross * 0.3;
+          const mg = g * (1 - kCross) + r * kCross * 0.5 + b * kCross * 0.5;
+          const mb = b * (1 - kCross) + g * kCross * 0.6 + r * kCross * 0.4;
+          r += (mr - r) * crossAmt;
+          g += (mg - g) * crossAmt;
+          b += (mb - b) * crossAmt;
+        }
+
+        if (useWb) {
+          r *= wbR;
+          g *= wbG;
+          b *= wbB;
+        }
+
+        const preLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const liftMask = (1 - smoothstep(0.0, 0.55, preLum)) * 0.52;
+        r = Math.pow(Math.max(r * params.gain[0] + params.lift[0] * liftMask, 1e-5), invGR);
+        g = Math.pow(Math.max(g * params.gain[1] + params.lift[1] * liftMask, 1e-5), invGG);
+        b = Math.pow(Math.max(b * params.gain[2] + params.lift[2] * liftMask, 1e-5), invGB);
+
+        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const shMask = smoothstep(0.002, 0.05, lum) * (1 - smoothstep(0.14, 0.48, lum));
+        const hiMask = smoothstep(0.20, 0.72, lum) * (1 - smoothstep(0.92, 1.08, lum));
+        const shGR = clampRange(1 + shCR * shMask * 6.5, 0.65, 1.40);
+        const shGG = clampRange(1 + shCG * shMask * 6.5, 0.65, 1.40);
+        const shGB = clampRange(1 + shCB * shMask * 6.5, 0.65, 1.40);
+        const hiGR = clampRange(1 + hiCR * hiMask * 4.4, 0.68, 1.36);
+        const hiGG = clampRange(1 + hiCG * hiMask * 4.4, 0.68, 1.36);
+        const hiGB = clampRange(1 + hiCB * hiMask * 4.4, 0.68, 1.36);
+        r = Math.max(r * shGR * hiGR + params.shadowTint[0] * shMask * 0.34, 0);
+        g = Math.max(g * shGG * hiGG + params.shadowTint[1] * shMask * 0.34, 0);
+        b = Math.max(b * shGB * hiGB + params.shadowTint[2] * shMask * 0.34, 0);
+
+        const postLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const satMask = 1 - smoothstep(0.42, 1.0, postLum) * params.satRolloff * 0.48;
+        const safeL = Math.max(postLum, 0.001);
+        const skin =
+          clamp01(
+            smoothstep(0, 0.25, r / safeL - g / safeL) *
+              smoothstep(0, 0.22, g / safeL - b / safeL) *
+              smoothstep(0.03, 0.14, safeL) *
+              (1 - smoothstep(0.75, 1.0, safeL))
+          ) * 0.72;
+        const baseSat = params.saturation * satMask;
+        const skinSat = 1 + (params.saturation - 1) * 0.65;
+        const finalSat = baseSat + (skinSat - baseSat) * skin;
+        r = Math.max(postLum + (r - postLum) * finalSat, 0);
+        g = Math.max(postLum + (g - postLum) * finalSat, 0);
+        b = Math.max(postLum + (b - postLum) * finalSat, 0);
+
+        if (useContrast) {
+          r = 0.18 * Math.pow(Math.max(r / 0.18, 1e-5), expContrast);
+          g = 0.18 * Math.pow(Math.max(g / 0.18, 1e-5), expContrast);
+          b = 0.18 * Math.pow(Math.max(b / 0.18, 1e-5), expContrast);
+        }
+
+        if (params.lut) {
+          const [lr, lg, lb] = sampleLutCpu(
+            params.lut,
+            linToSrgb(r),
+            linToSrgb(g),
+            linToSrgb(b)
+          );
+          r = srgbToLin(lr);
+          g = srgbToLin(lg);
+          b = srgbToLin(lb);
+        }
+
+        r = er + (r - er) * lookMix;
+        g = eg + (g - eg) * lookMix;
+        b = eb + (b - eb) * lookMix;
+
+        if (params.lut) {
+          r = clamp01(r);
+          g = clamp01(g);
+          b = clamp01(b);
+        } else {
+          const mapL = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+          const toe = 0.76 + 0.24 * smoothstep(0.0, 0.22, mapL);
+          const dr0 = Math.max(r, 0) * toe;
+          const dg0 = Math.max(g, 0) * toe;
+          const db0 = Math.max(b, 0) * toe;
+          const hiW = smoothstep(0.20, 1.00, mapL) * 0.82;
+          const sr = clamp01(acesScalar(dr0 * 0.80) / ACES_126);
+          const sg = clamp01(acesScalar(dg0 * 0.80) / ACES_126);
+          const sb = clamp01(acesScalar(db0 * 0.80) / ACES_126);
+          const cr = clamp01(clamp01(dr0) + (sr - clamp01(dr0)) * hiW);
+          const cg = clamp01(clamp01(dg0) + (sg - clamp01(dg0)) * hiW);
+          const cb = clamp01(clamp01(db0) + (sb - clamp01(db0)) * hiW);
+          r = clamp01(r) + (cr - clamp01(r)) * curveMix;
+          g = clamp01(g) + (cg - clamp01(g)) * curveMix;
+          b = clamp01(b) + (cb - clamp01(b)) * curveMix;
+        }
+
+        if (params.vignette > 0.001) {
+          const cx = (x / width - 0.5) * 1.4142135;
+          const dist2 = cx * cx + cy * cy;
+          const vig = 1 - clampRange(dist2 * params.vignette * 0.48, 0, 0.58);
+          const vMul = 1 + (vig - 1) * vigLookMix;
+          r *= vMul;
+          g *= vMul;
+          b *= vMul;
+        }
+
+        let dr = linToSrgb(r);
+        let dg = linToSrgb(g);
+        let db = linToSrgb(b);
+
+        if (params.grain > 0.001) {
+          const dl = 0.2126 * dr + 0.7152 * dg + 0.0722 * db;
+          const gm = smoothstep(0.03, 0.24, dl) * (1 - smoothstep(0.76, 0.97, dl));
+          const gx = x + seedX;
+          const gy = y + seedY;
+          const g1 = hash12Cpu(gx, gy) - 0.5;
+          const g2 = hash12Cpu(gx * 0.5 + 19.3, gy * 0.5 + 19.3) - 0.5;
+          const n = (g1 * 0.72 + g2 * 0.28) * 0.11 * params.grain * gm * grainLookMix;
+          dr += n;
+          dg += n;
+          db += n;
+        }
+
+        data[idx] = Math.round(clamp01(dr) * 255);
+        data[idx + 1] = Math.round(clamp01(dg) * 255);
+        data[idx + 2] = Math.round(clamp01(db) * 255);
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
   }
 }

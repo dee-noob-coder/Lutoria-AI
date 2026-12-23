@@ -1,46 +1,73 @@
 import React from 'react';
-import { Loader2, CheckCircle2, Circle } from 'lucide-react';
+import { Check, Loader2 } from 'lucide-react';
 import { ProcessingState } from '../types';
 
 interface Props {
   state: ProcessingState;
 }
 
+const STAGES = [
+  { label: 'Source Analysis', start: 0, done: 30 },
+  { label: 'Color Trim', start: 30, done: 60 },
+  { label: 'Look Engine', start: 60, done: 85 },
+  { label: 'Final Render', start: 85, done: 100 },
+];
+
 export const ProcessingLog: React.FC<Props> = ({ state }) => {
   if (!state.isProcessing && state.stage === '') return null;
 
   return (
-    <div className="fixed bottom-6 right-80 z-50 w-80">
-        <div className="bg-zinc-900/90 backdrop-blur border border-indigo-500/30 rounded-lg p-4 shadow-2xl animate-in slide-in-from-bottom-5">
-            <div className="flex items-center justify-between mb-3">
-                <span className="text-xs font-bold text-indigo-400 uppercase tracking-wider flex items-center gap-2">
-                    <Loader2 className="w-3 h-3 animate-spin" />
-                    Gemini 2.5 Engine
-                </span>
-                <span className="text-xs font-mono text-zinc-500">{state.progress}%</span>
-            </div>
-            
-            <div className="space-y-2">
-                <Step label="Technical Analysis" active={state.progress > 0 && state.progress < 30} completed={state.progress >= 30} />
-                <Step label="Color Space Transform" active={state.progress >= 30 && state.progress < 60} completed={state.progress >= 60} />
-                <Step label="Generating LUT" active={state.progress >= 60 && state.progress < 80} completed={state.progress >= 80} />
-                <Step label="Final Render" active={state.progress >= 80 && state.progress < 100} completed={state.progress === 100} />
-            </div>
+    <div
+      className="fixed bottom-6 right-6 z-40 w-72 rounded-xl border border-white/10 bg-[#0C0C0D]/95 p-4 shadow-2xl backdrop-blur-md"
+      role="status"
+      aria-live="polite"
+    >
+      <div className="mb-3 flex items-center justify-between">
+        <span className="flex items-center gap-2 text-xs font-medium text-zinc-100">
+          <Loader2
+            className={`h-3.5 w-3.5 text-[#E09F3E] ${state.isProcessing ? 'animate-spin' : ''}`}
+          />
+          Local GPU Pipeline
+        </span>
+        <span className="font-mono text-xs tabular-nums text-zinc-400">
+          {Math.round(state.progress)}%
+        </span>
+      </div>
 
-            <div className="mt-3 h-1 w-full bg-zinc-800 rounded-full overflow-hidden">
-                <div 
-                    className="h-full bg-gradient-to-r from-indigo-500 to-purple-500 transition-all duration-300" 
-                    style={{ width: `${state.progress}%` }}
-                />
+      <div className="space-y-2">
+        {STAGES.map((stage) => {
+          const completed = state.progress >= stage.done;
+          const active = !completed && state.progress >= stage.start;
+          return (
+            <div
+              key={stage.label}
+              className={`flex items-center justify-between text-xs transition-colors ${
+                completed
+                  ? 'text-zinc-400'
+                  : active
+                  ? 'text-zinc-100'
+                  : 'text-zinc-600'
+              }`}
+            >
+              <span>{stage.label}</span>
+              {completed ? (
+                <Check className="h-3.5 w-3.5 text-[#E09F3E]" />
+              ) : active ? (
+                <span className="font-mono text-[11px] text-[#E09F3E]">
+                  Active
+                </span>
+              ) : null}
             </div>
-        </div>
+          );
+        })}
+      </div>
+
+      <div className="mt-3.5 h-1 w-full overflow-hidden rounded-full bg-white/10">
+        <div
+          className="h-full bg-[#E09F3E] transition-all duration-150 ease-out"
+          style={{ width: `${Math.min(100, Math.max(0, state.progress))}%` }}
+        />
+      </div>
     </div>
   );
 };
-
-const Step = ({ label, active, completed }: { label: string, active: boolean, completed: boolean }) => (
-    <div className={`flex items-center gap-2 text-xs transition-colors ${active ? 'text-white' : completed ? 'text-zinc-400' : 'text-zinc-600'}`}>
-        {completed ? <CheckCircle2 className="w-3.5 h-3.5 text-green-500" /> : active ? <Circle className="w-3.5 h-3.5 text-indigo-400 fill-indigo-400/20 animate-pulse" /> : <Circle className="w-3.5 h-3.5" />}
-        <span>{label}</span>
-    </div>
-);

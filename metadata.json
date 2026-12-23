@@ -1,5 +1,6 @@
 {
   "name": "Lutoria AI",
-  "description": "A professional-grade cinematic color grading application powered by Gemini 2.5. Analyze footage, match reference looks, and apply AI-driven film emulations.",
-  "requestFramePermissions": []
+  "description": "A local-first cinematic color grading studio powered by a linear-light WebGL engine, .cube 3D LUT support, reference matching, and automatic on-device frame analysis.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
 }

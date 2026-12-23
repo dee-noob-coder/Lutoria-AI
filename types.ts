@@ -1,4 +1,3 @@
-
 export interface Preset {
   id: string;
   name: string;
@@ -7,22 +6,10 @@ export interface Preset {
   defaultParams?: Partial<GradeParams>;
 }
 
-export interface ImageAnalysisResult {
-  exposure: string;
-  colorPalette: string;
-  mood: string;
-}
-
 export interface ProcessingState {
   isProcessing: boolean;
-  stage: string; // 'analyzing', 'generating_lut', 'rendering', etc.
+  stage: string;
   progress: number; // 0 to 100
-}
-
-export enum ViewMode {
-  Split = 'SPLIT',
-  Toggle = 'TOGGLE',
-  SideBySide = 'SIDE_BY_SIDE'
 }
 
 export interface ColorStats {
@@ -30,30 +17,74 @@ export interface ColorStats {
   std: [number, number, number];
 }
 
+export interface ImageProfile {
+  /** 10th percentile luminance (0 to 1, sRGB display scale) */
+  p10: number;
+  /** Median luminance (0 to 1, sRGB display scale) */
+  p50: number;
+  /** 90th percentile luminance (0 to 1, sRGB display scale) */
+  p90: number;
+  /** Fraction of pixels near pure black (luma <= 0.02) */
+  shadowClipRatio: number;
+  /** Fraction of pixels near pure white (luma >= 0.98) */
+  highlightClipRatio: number;
+  /** Average red-blue balance (-1 cool to +1 warm) */
+  warmthCast: number;
+  /** Average green-magenta balance (-1 magenta to +1 green) */
+  tintCast: number;
+  /** Conservative EV exposure trim recommendation (-0.45 to +0.55) */
+  recommendedExposure: number;
+  /** Conservative look/LUT blend strength (0.65 to 0.90) */
+  recommendedStrength: number;
+  /** Short human-readable summary of the source frame */
+  summary: string;
+}
+
+export interface CubeLut {
+  id: string;
+  title: string;
+  fileName: string;
+  size: number;
+  domainMin: [number, number, number];
+  domainMax: [number, number, number];
+  /** Packed RGB float values, length = size^3 * 3, R fastest then G then B */
+  data: Float32Array;
+}
+
+export type BalanceMode = 'auto' | 'full';
+
 export interface GradeParams {
-  // Primary CDL
-  lift: [number, number, number]; // Shadows
-  gamma: [number, number, number]; // Mids
-  gain: [number, number, number]; // Highlights
-  
+  // Primary CDL (applied in linear space)
+  lift: [number, number, number];
+  gamma: [number, number, number];
+  gain: [number, number, number];
+
   // Basic
+  exposure: number; // EV stops
   saturation: number;
-  temperature: number;
-  tint: number;
-  
+  temperature: number; // -0.25 cool to +0.25 warm
+  tint: number; // -0.25 magenta to +0.25 green
+
   // Cinematic / Filmic Ops
-  contrast: number; // S-Curve intensity
-  vignette: number; // Edge darkening
-  grain: number; // Film grain amount
-  crosstalk: number; // Film dye coupling simulation (0.0 to 1.0)
+  contrast: number; // Log-pivot contrast intensity
+  vignette: number; // Subtle lens falloff
+  grain: number; // Deterministic film grain amount
+  crosstalk: number; // Tight film dye coupling (0.0 to 1.0)
   satRolloff: number; // Highlight desaturation (0.0 to 1.0)
-  
-  // Split Toning
-  shadowTint: [number, number, number]; // RGB push in shadows
-  highlightTint: [number, number, number]; // RGB push in highlights
+
+  // Split Toning (gently scaled in linear space)
+  shadowTint: [number, number, number];
+  highlightTint: [number, number, number];
 
   // Statistical Match
   targetStats?: ColorStats | null;
   sourceStats?: ColorStats | null;
-  mix: number; // 0 to 1
+  mix: number; // Statistical transfer strength (0 to 1)
+
+  // Overall look/LUT blend & deterministic grain seed
+  mixStrength: number; // 0 to 1 (Auto-Balanced 0.65-0.90 vs Full 1.0)
+  grainSeed: number;
+
+  // Optional 3D LUT (.cube)
+  lut?: CubeLut | null;
 }

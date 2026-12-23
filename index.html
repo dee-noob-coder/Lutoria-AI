@@ -1,43 +1,70 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Lutoria AI</title>
+    <meta
+      name="description"
+      content="A local-first cinematic color grading studio powered by a linear-light WebGL engine, .cube 3D LUT support, reference matching, and automatic on-device frame analysis."
+    />
+    <meta property="og:title" content="Lutoria AI" />
+    <meta
+      property="og:description"
+      content="A local-first cinematic color grading studio powered by a linear-light WebGL engine, .cube 3D LUT support, reference matching, and automatic on-device frame analysis."
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+      rel="stylesheet"
+    />
     <script src="https://cdn.tailwindcss.com"></script>
+    <script>
+      tailwind.config = {
+        darkMode: 'class',
+        theme: {
+          extend: {
+            fontFamily: {
+              sans: ['"Plus Jakarta Sans"', 'system-ui', '-apple-system', 'sans-serif'],
+              mono: ['"IBM Plex Mono"', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+            },
+            colors: {
+              canvas: '#050505',
+              surface: '#0C0C0D',
+              amberGate: '#E09F3E',
+            },
+          },
+        },
+      };
+    </script>
     <style>
-      /* Custom Scrollbar for a pro-app feel */
+      html,
+      body,
+      #root {
+        height: 100%;
+        background-color: #050505;
+        color: #f0f0f2;
+        font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+      }
       .custom-scrollbar::-webkit-scrollbar {
-        width: 6px;
-        height: 6px;
+        width: 5px;
+        height: 5px;
       }
       .custom-scrollbar::-webkit-scrollbar-track {
-        background: #09090b;
+        background: #0c0c0d;
       }
       .custom-scrollbar::-webkit-scrollbar-thumb {
-        background: #27272a;
+        background: rgba(255, 255, 255, 0.12);
         border-radius: 3px;
       }
       .custom-scrollbar::-webkit-scrollbar-thumb:hover {
-        background: #3f3f46;
-      }
-      body {
-        background-color: #000;
-        color: #e4e4e7;
+        background: rgba(255, 255, 255, 0.24);
       }
     </style>
-  <script type="importmap">
-{
-  "imports": {
-    "@google/genai": "https://aistudiocdn.com/@google/genai@^1.30.0",
-    "lucide-react": "https://aistudiocdn.com/lucide-react@^0.554.0",
-    "react/": "https://aistudiocdn.com/react@^19.2.0/",
-    "react": "https://aistudiocdn.com/react@^19.2.0",
-    "react-dom/": "https://aistudiocdn.com/react-dom@^19.2.0/"
-  }
-}
-</script>
-</head>
+  </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/index.tsx"></script>
