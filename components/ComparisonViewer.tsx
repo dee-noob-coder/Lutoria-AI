@@ -4,6 +4,7 @@ import { MoveHorizontal, Upload, Maximize2 } from 'lucide-react';
 interface ComparisonViewerProps {
   beforeImage: string | null;
   afterImage: string | null;
+  afterLabel?: string;
   naturalWidth?: number;
   naturalHeight?: number;
   isProcessing: boolean;
@@ -15,6 +16,7 @@ interface ComparisonViewerProps {
 export const ComparisonViewer: React.FC<ComparisonViewerProps> = ({
   beforeImage,
   afterImage,
+  afterLabel = 'After',
   naturalWidth,
   naturalHeight,
   isProcessing,
@@ -168,7 +170,7 @@ export const ComparisonViewer: React.FC<ComparisonViewerProps> = ({
           Drop a still frame to begin grading
         </p>
         <p className="mt-1.5 text-xs text-zinc-500">
-          Or click to browse · Processed locally in WebGL
+          Or click to browse · Local WebGL LUT or AI Image Grade
         </p>
         <input
           ref={fileInputRef}
@@ -296,7 +298,7 @@ export const ComparisonViewer: React.FC<ComparisonViewerProps> = ({
 
         {/* Quiet corner labels anchored to the actual frame */}
         <span className="pointer-events-none absolute left-3 top-3 z-10 rounded bg-black/70 px-2 py-1 text-[11px] font-medium tracking-wide text-[#E09F3E] backdrop-blur-sm">
-          After
+          {afterLabel}
         </span>
         <span className="pointer-events-none absolute right-3 top-3 z-10 rounded bg-black/70 px-2 py-1 text-[11px] font-medium tracking-wide text-zinc-200 backdrop-blur-sm">
           Before

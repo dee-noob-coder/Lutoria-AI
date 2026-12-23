@@ -2,12 +2,15 @@ import { Preset } from './types';
 
 // Cinematic presets recalibrated for linear-light CDL + filmic highlight rolloff.
 // Shadow detail stays open, highlights roll off cleanly, and skin tones remain natural.
+// Each preset also includes a detailed DI colorist brief for AI Image Grade mode.
 export const PRESETS: Preset[] = [
   {
     id: 'dune_arrakis',
     name: 'Dune (Arrakis)',
     desc: 'Warm desert haze, soft sand highlights, subtle slate shadows.',
     gradientColors: ['#b58f58', '#42565e'],
+    aiLookPrompt:
+      'Film stock: Kodak Vision3 50D / large-format print emulation reminiscent of Dune (2021) Arrakis daytime scenes. Desaturate vivid primaries toward muted ochre, warm sand, and desaturated dusty gold. Shadow tint: cool neutral slate-blue deep shadows with lifted shadow detail (no crushed blacks). Highlight rolloff: soft, creamy warm sand highlights with low micro-contrast and gentle desert haze falloff. Skin-tone protection: keep faces natural, subtly sun-warmed and slightly desaturated without turning orange or muddy. Fine organic large-format grain.',
     defaultParams: {
       lift: [-0.008, 0.0, 0.012],
       gamma: [1.01, 1.0, 0.985],
@@ -29,6 +32,8 @@ export const PRESETS: Preset[] = [
     name: 'Tenet',
     desc: 'Clean steel shadows, restrained amber warmth, crisp 35mm contrast.',
     gradientColors: ['#13404c', '#d8823c'],
+    aiLookPrompt:
+      'Film stock: Kodak Vision3 500T printed onto Kodak 2383 theatrical print stock, inspired by Tenet / Hoyte van Hoytema IMAX cinematography. Crisp S-curve 35mm contrast with anchored dark neutrals and rich midtone separation. Shadow tint: clean, disciplined steel-teal / cool blue shadows with preserved shadow texture. Highlight rolloff: natural filmic shoulder with restrained warm tungsten/amber highlights (never clipped white or neon orange). Skin-tone protection: keep skin tones clean, luminous, and true-to-life, shielded from teal shadow contamination. Tight, subtle 65mm/35mm grain.',
     defaultParams: {
       lift: [-0.012, -0.004, 0.008],
       gamma: [0.99, 0.995, 1.005],
@@ -50,13 +55,15 @@ export const PRESETS: Preset[] = [
     name: 'Joker',
     desc: 'Muted tungsten yellows, subtle moss shadows, textured 16mm grit.',
     gradientColors: ['#2d4a3c', '#c9aa69'],
+    aiLookPrompt:
+      'Film stock: Push-processed Kodak Vision3 500T 16mm/35mm photochemical print emulation inspired by Joker (2019). Rich, slightly gritty midtone contrast with muted saturation overall. Shadow tint: subtle dark moss-green / petrol cyan-green shadows with visible detail in low tones. Highlight rolloff: soft, aged tungsten-yellow and muted ochre highlights with gentle halation falloff. Skin-tone protection: retain believable human complexion warmth balanced carefully against the subtle green ambient cast—never neon green or jaundiced. Visible organic celluloid grain texture.',
     defaultParams: {
       lift: [-0.010, 0.004, -0.008],
       gamma: [0.985, 1.015, 0.975],
       gain: [1.03, 1.01, 0.93],
       saturation: 0.88,
       temperature: -0.02,
-      tint: 0.08, // Gentle green bias (positive tint shifts green in linear WB)
+      tint: 0.08,
       contrast: 0.18,
       vignette: 0.28,
       grain: 0.38,
@@ -71,6 +78,8 @@ export const PRESETS: Preset[] = [
     name: 'The Batman',
     desc: 'Moody gothic noir with open charcoal blacks and subdued crimson highs.',
     gradientColors: ['#14161a', '#7c2424'],
+    aiLookPrompt:
+      'Film stock: Desaturated silver-retention / bleach-bypass 35mm print emulation inspired by The Batman (2022) / Greig Fraser cinematography. Deep, dramatic noir contrast while keeping dark charcoal blacks open with legible texture. Shadow tint: cool charcoal-navy shadows with gentle dark-room vignette. Highlight rolloff: subdued, slightly moody amber-crimson / rust-tinted specular highlights with compressed shoulder (no stark digital clipping). Skin-tone protection: keep faces realistic and slightly subdued in saturation with natural warmth rather than chalky gray or harsh red. Pronounced, authentic dark-scene film grain.',
     defaultParams: {
       lift: [-0.012, -0.010, 0.006],
       gamma: [0.98, 0.975, 0.985],
@@ -92,6 +101,8 @@ export const PRESETS: Preset[] = [
     name: 'Golden Hour',
     desc: 'Soft late-afternoon warmth, natural skin tones, smooth sunlit rolloff.',
     gradientColors: ['#7f3b19', '#e6b85c'],
+    aiLookPrompt:
+      'Film stock: Kodak Portra 400 / Vision3 250D daylight emulation bathed in late-afternoon golden sunlight. Low-to-moderate dreamy contrast with luminous open midtones. Shadow tint: gentle warm espresso-amber shadows (avoid muddy orange). Highlight rolloff: ultra-smooth, silky sunlit peach-gold specular rolloff with preserved highlight texture and zero clipping. Skin-tone protection: flattering, healthy, glowing golden skin tones with accurate natural undertones and zero red clipping. Very fine, clean organic grain.',
     defaultParams: {
       lift: [0.004, 0.0, -0.004],
       gamma: [1.025, 1.005, 0.97],

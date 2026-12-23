@@ -79,13 +79,38 @@ const SHARED_COLOR_MATH = `
     return color * (wb / max(norm, 0.001));
   }
 
+  // Smooth skin-tone hue detection in linear RGB
+  float detectSkin(vec3 c) {
+    float l = max(luminance(c), 0.001);
+    vec3 n = c / l;
+    float order = smoothstep(0.0, 0.25, n.r - n.g) * smoothstep(0.0, 0.22, n.g - n.b);
+    float range = smoothstep(0.03, 0.14, l) * (1.0 - smoothstep(0.75, 1.0, l));
+    return clamp(order * range, 0.0, 1.0);
+  }
+
   // Luminance-anchored 2-way split toning in linear light.
-  // Creates clear cool/warm cinema hue separation without fogging blacks or blowing out whites.
+  // Creates clear cool/warm cinema hue separation while protecting skin hues
+  // from green/cyan shadow or highlight contamination.
   vec3 applySplitToning(vec3 color, vec3 shadowTint, vec3 highlightTint) {
     float lum = luminance(color);
+    float skin = detectSkin(color);
+
     // Zero-centered chromatic bias prevents tinting from raising/lowering exposure unnaturally
     vec3 shChroma = shadowTint - vec3(luminance(shadowTint));
     vec3 hiChroma = highlightTint - vec3(luminance(highlightTint));
+
+    // Smoothly attenuate green/cyan contamination on skin tones (keeps warm filmic hues intact)
+    float skinShield = 1.0 - skin * 0.72;
+    shChroma.g *= (shChroma.g > 0.0 ? skinShield : 1.0);
+    shChroma.b *= (shChroma.b > 0.0 ? skinShield : 1.0);
+    hiChroma.g *= (hiChroma.g > 0.0 ? skinShield : 1.0);
+    hiChroma.b *= (hiChroma.b > 0.0 ? skinShield : 1.0);
+
+    vec3 safeShadowTint = vec3(
+      shadowTint.r,
+      shadowTint.g > shadowTint.r ? mix(shadowTint.g, shadowTint.r, skin * 0.65) : shadowTint.g,
+      shadowTint.b > shadowTint.r ? mix(shadowTint.b, shadowTint.r, skin * 0.65) : shadowTint.b
+    );
 
     // Shadow mask opens just above pure black so blacks stay clean and inky
     float shadowMask = smoothstep(0.002, 0.05, lum) * (1.0 - smoothstep(0.14, 0.48, lum));
@@ -97,7 +122,7 @@ const SHARED_COLOR_MATH = `
     vec3 hiGain = clamp(vec3(1.0) + hiChroma * highlightMask * 4.4, vec3(0.68), vec3(1.36));
 
     // Small gentle linear offset gives deep shadows subtle atmospheric color density
-    vec3 shOffset = shadowTint * shadowMask * 0.34;
+    vec3 shOffset = safeShadowTint * shadowMask * 0.34;
     return max(color * shGain * hiGain + shOffset, vec3(0.0));
   }
 
@@ -109,15 +134,6 @@ const SHARED_COLOR_MATH = `
     mixed.g = color.g * (1.0 - k) + color.r * k * 0.5 + color.b * k * 0.5;
     mixed.b = color.b * (1.0 - k) + color.g * k * 0.6 + color.r * k * 0.4;
     return mix(color, mixed, clamp(amount, 0.0, 1.0));
-  }
-
-  // Smooth skin-tone hue detection in linear RGB
-  float detectSkin(vec3 c) {
-    float l = max(luminance(c), 0.001);
-    vec3 n = c / l;
-    float order = smoothstep(0.0, 0.25, n.r - n.g) * smoothstep(0.0, 0.22, n.g - n.b);
-    float range = smoothstep(0.03, 0.14, l) * (1.0 - smoothstep(0.75, 1.0, l));
-    return clamp(order * range, 0.0, 1.0);
   }
 `;
 
@@ -931,17 +947,38 @@ void main() {
         b = Math.pow(Math.max(b * params.gain[2] + params.lift[2] * liftMask, 1e-5), invGB);
 
         const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+        const preSafeL = Math.max(lum, 0.001);
+        const skinRaw = clamp01(
+          smoothstep(0, 0.25, r / preSafeL - g / preSafeL) *
+            smoothstep(0, 0.22, g / preSafeL - b / preSafeL) *
+            smoothstep(0.03, 0.14, preSafeL) *
+            (1 - smoothstep(0.75, 1.0, preSafeL))
+        );
+        const skinShield = 1 - skinRaw * 0.72;
+        const effShCG = shCG > 0 ? shCG * skinShield : shCG;
+        const effShCB = shCB > 0 ? shCB * skinShield : shCB;
+        const effHiCG = hiCG > 0 ? hiCG * skinShield : hiCG;
+        const effHiCB = hiCB > 0 ? hiCB * skinShield : hiCB;
+        const effShOffG =
+          params.shadowTint[1] > params.shadowTint[0]
+            ? params.shadowTint[1] + (params.shadowTint[0] - params.shadowTint[1]) * skinRaw * 0.65
+            : params.shadowTint[1];
+        const effShOffB =
+          params.shadowTint[2] > params.shadowTint[0]
+            ? params.shadowTint[2] + (params.shadowTint[0] - params.shadowTint[2]) * skinRaw * 0.65
+            : params.shadowTint[2];
+
         const shMask = smoothstep(0.002, 0.05, lum) * (1 - smoothstep(0.14, 0.48, lum));
         const hiMask = smoothstep(0.20, 0.72, lum) * (1 - smoothstep(0.92, 1.08, lum));
         const shGR = clampRange(1 + shCR * shMask * 6.5, 0.65, 1.40);
-        const shGG = clampRange(1 + shCG * shMask * 6.5, 0.65, 1.40);
-        const shGB = clampRange(1 + shCB * shMask * 6.5, 0.65, 1.40);
+        const shGG = clampRange(1 + effShCG * shMask * 6.5, 0.65, 1.40);
+        const shGB = clampRange(1 + effShCB * shMask * 6.5, 0.65, 1.40);
         const hiGR = clampRange(1 + hiCR * hiMask * 4.4, 0.68, 1.36);
-        const hiGG = clampRange(1 + hiCG * hiMask * 4.4, 0.68, 1.36);
-        const hiGB = clampRange(1 + hiCB * hiMask * 4.4, 0.68, 1.36);
+        const hiGG = clampRange(1 + effHiCG * hiMask * 4.4, 0.68, 1.36);
+        const hiGB = clampRange(1 + effHiCB * hiMask * 4.4, 0.68, 1.36);
         r = Math.max(r * shGR * hiGR + params.shadowTint[0] * shMask * 0.34, 0);
-        g = Math.max(g * shGG * hiGG + params.shadowTint[1] * shMask * 0.34, 0);
-        b = Math.max(b * shGB * hiGB + params.shadowTint[2] * shMask * 0.34, 0);
+        g = Math.max(g * shGG * hiGG + effShOffG * shMask * 0.34, 0);
+        b = Math.max(b * shGB * hiGB + effShOffB * shMask * 0.34, 0);
 
         const postLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
         const satMask = 1 - smoothstep(0.42, 1.0, postLum) * params.satRolloff * 0.48;

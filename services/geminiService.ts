@@ -1,109 +1,208 @@
-import { GoogleGenAI } from "@google/genai";
-import { GradeParams } from "../types";
+import type { AiGradeTarget, BalanceMode } from '../types';
 
-const getApiKey = (): string | undefined => {
-  return process.env.API_KEY;
-};
+export const GEMINI_STORAGE_KEY = 'lutoria_gemini_key';
 
-const cleanBase64 = (dataUrl: string) => {
-  return dataUrl.split(',')[1] || dataUrl;
-};
+export interface GeminiApiError extends Error {
+  status?: number;
+  code?: string;
+}
 
-const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
-
-const withRetry = async <T>(fn: () => Promise<T>, retries = 4, delay = 4000): Promise<T> => {
-  try {
-    return await fn();
-  } catch (error: any) {
-    const isRateLimit = error.status === 429 || 
-                        error.code === 429 || 
-                        error.message?.includes('429') || 
-                        error.message?.includes('RESOURCE_EXHAUSTED');
-    
-    if (retries > 0 && isRateLimit) {
-      console.warn(`Rate limit exceeded. Retrying in ${delay}ms...`);
-      await wait(delay);
-      return withRetry(fn, retries - 1, delay * 2);
-    }
-    throw error;
-  }
-};
-
-export const checkApiKey = async (): Promise<boolean> => {
-    if (window.aistudio && window.aistudio.hasSelectedApiKey) {
-        return await window.aistudio.hasSelectedApiKey();
-    }
-    return false;
-};
-
-export const requestApiKey = async (): Promise<void> => {
-    if (window.aistudio && window.aistudio.openSelectKey) {
-        await window.aistudio.openSelectKey();
-    }
-};
-
-export const analyzeImage = async (base64Image: string, promptType: 'technical' | 'artistic' = 'technical'): Promise<string> => {
-  const apiKey = getApiKey();
-  if (!apiKey) throw new Error("API Key not found");
-
-  const ai = new GoogleGenAI({ apiKey });
-  const prompt = promptType === 'technical' 
-    ? "Analyze this film frame technically. Describe exposure, dynamic range, and color palette. 50 words max."
-    : "Describe the artistic mood and color palette of this image in 1 sentence.";
-
-  return withRetry(async () => {
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: {
-        parts: [
-          { text: prompt },
-          { inlineData: { mimeType: "image/jpeg", data: cleanBase64(base64Image) } }
-        ]
-      }
-    });
-    return response.text || "Analysis failed.";
-  });
+const createApiError = (message: string, status?: number, code?: string): GeminiApiError => {
+  const err = new Error(message) as GeminiApiError;
+  err.status = status;
+  err.code = code;
+  return err;
 };
 
 /**
- * Generates numerical parameters for the WebGL engine instead of an image.
+ * Strips whitespace and any non-printable / non-ASCII characters so copy/paste
+ * artifacts never break requests.
  */
-export const generateGradingParams = async (description: string): Promise<Partial<GradeParams>> => {
-  const apiKey = getApiKey();
-  if (!apiKey) throw new Error("API Key not found");
+export function sanitizeUserApiKey(rawKey: string): string {
+  return rawKey.trim().replace(/[^\x21-\x7E]/g, '');
+}
 
-  const ai = new GoogleGenAI({ apiKey });
-  
-  const systemPrompt = `You are a professional colorist. Translate the user's mood description into a JSON object of Color Decision List (CDL) values.
-  
-  Return valid JSON ONLY.
-  Schema:
-  {
-    "lift": [r, g, b], // Shadows (-0.2 to 0.2)
-    "gamma": [r, g, b], // Midtones (0.5 to 1.5)
-    "gain": [r, g, b], // Highlights (0.5 to 1.5)
-    "saturation": float, // 0.0 to 2.0
-    "temperature": float, // -0.2 (cool) to 0.2 (warm)
-    "tint": float // -0.1 (green) to 0.1 (magenta)
+export function getStoredUserApiKey(): string {
+  try {
+    return sanitizeUserApiKey(window.localStorage.getItem(GEMINI_STORAGE_KEY) || '');
+  } catch {
+    return '';
   }
-  Default values: lift [0,0,0], gamma [1,1,1], gain [1,1,1], sat 1, temp 0, tint 0.`;
+}
 
-  return withRetry(async () => {
-    const response = await ai.models.generateContent({
-      model: 'gemini-2.5-flash',
-      contents: description,
-      config: {
-        systemInstruction: systemPrompt,
-        responseMimeType: "application/json"
-      }
-    });
-    
-    try {
-        const text = response.text || "{}";
-        return JSON.parse(text);
-    } catch (e) {
-        console.error("Failed to parse params", e);
-        return {};
+export function saveStoredUserApiKey(rawKey: string): string {
+  const cleaned = sanitizeUserApiKey(rawKey);
+  try {
+    if (cleaned) {
+      window.localStorage.setItem(GEMINI_STORAGE_KEY, cleaned);
+    } else {
+      window.localStorage.removeItem(GEMINI_STORAGE_KEY);
     }
-  });
-};
+  } catch {
+    // Ignore storage quota/privacy errors
+  }
+  return cleaned;
+}
+
+export function clearStoredUserApiKey(): void {
+  try {
+    window.localStorage.removeItem(GEMINI_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
+export interface AiStatusResponse {
+  serverKeyConfigured: boolean;
+  usingUserKey: boolean;
+  aiAvailable: boolean;
+  valid?: boolean;
+  error?: string;
+}
+
+/**
+ * Checks AI grading availability on the server.
+ * When `userApiKey` is provided, sends it ONLY in the POST JSON body
+ * (never in HTTP headers) to verify it via a lightweight server-side Gemini call.
+ */
+export async function checkAiStatus(userApiKey?: string): Promise<AiStatusResponse> {
+  const cleaned = userApiKey ? sanitizeUserApiKey(userApiKey) : '';
+
+  try {
+    const response = cleaned
+      ? await fetch('/api/gemini/status', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userApiKey: cleaned }),
+        })
+      : await fetch('/api/gemini/status');
+
+    const data = (await response.json()) as Partial<AiStatusResponse>;
+    return {
+      serverKeyConfigured: Boolean(data.serverKeyConfigured),
+      usingUserKey: Boolean(data.usingUserKey),
+      aiAvailable: Boolean(data.aiAvailable),
+      valid: data.valid,
+      error: typeof data.error === 'string' ? data.error : undefined,
+    };
+  } catch {
+    return {
+      serverKeyConfigured: false,
+      usingUserKey: false,
+      aiAvailable: false,
+      valid: cleaned ? false : undefined,
+      error: cleaned ? 'Network error reaching /api/gemini/status.' : undefined,
+    };
+  }
+}
+
+export interface AiImageGradeOptions {
+  sourceBase64: string;
+  sourceWidth: number;
+  sourceHeight: number;
+  target: AiGradeTarget;
+  balanceMode: BalanceMode;
+  userApiKey?: string;
+  timeoutMs?: number;
+}
+
+export interface AiImageGradeResult {
+  imageDataUrl: string;
+  model: string;
+  note: string | null;
+  usedUserKey: boolean;
+}
+
+/**
+ * Sends the downscaled frame(s) and optional per-request `userApiKey` in the JSON
+ * body to /api/gemini/grade (never in HTTP headers). Propagates exact server error
+ * codes (including NO_API_KEY) without silent fallback.
+ */
+export async function applyAiImageGrade(
+  options: AiImageGradeOptions
+): Promise<AiImageGradeResult> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 65000);
+
+  const cleanedKey = options.userApiKey ? sanitizeUserApiKey(options.userApiKey) : '';
+  const targetPayload =
+    options.target.kind === 'preset'
+      ? {
+          kind: 'preset' as const,
+          name: options.target.preset.name,
+          aiLookPrompt: options.target.preset.aiLookPrompt,
+        }
+      : {
+          kind: 'reference' as const,
+          refBase64: options.target.refBase64,
+        };
+
+  const requestBody: Record<string, unknown> = {
+    sourceBase64: options.sourceBase64,
+    sourceWidth: options.sourceWidth,
+    sourceHeight: options.sourceHeight,
+    target: targetPayload,
+    balanceMode: options.balanceMode,
+  };
+
+  if (cleanedKey) {
+    requestBody.userApiKey = cleanedKey;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch('/api/gemini/grade', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(requestBody),
+      signal: controller.signal,
+    });
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw createApiError('Gemini image grade request timed out.', 408, 'TIMEOUT');
+    }
+    throw createApiError(
+      'Network error reaching the server image grading endpoint.',
+      0,
+      'NETWORK_ERROR'
+    );
+  } finally {
+    window.clearTimeout(timer);
+  }
+
+  let payload: unknown = null;
+  try {
+    payload = await response.json();
+  } catch {
+    throw createApiError(
+      `Server returned an unreadable response (HTTP ${response.status}).`,
+      response.status
+    );
+  }
+
+  if (!response.ok) {
+    const obj = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : {};
+    const code = typeof obj.code === 'string' ? obj.code : undefined;
+    const message =
+      typeof obj.message === 'string'
+        ? obj.message
+        : typeof obj.error === 'string'
+        ? obj.error
+        : `Server returned HTTP ${response.status}.`;
+    throw createApiError(message, response.status, code);
+  }
+
+  const result = payload as Partial<AiImageGradeResult>;
+  if (!result.imageDataUrl) {
+    throw createApiError('Server response did not include a graded image.', 502, 'NO_IMAGE');
+  }
+
+  return {
+    imageDataUrl: result.imageDataUrl,
+    model: result.model || 'gemini-3.1-flash-lite-image',
+    note: result.note ?? null,
+    usedUserKey: Boolean(result.usedUserKey),
+  };
+}

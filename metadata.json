@@ -1,6 +1,8 @@
 {
   "name": "Lutoria AI",
-  "description": "A local-first cinematic color grading studio powered by a linear-light WebGL engine, .cube 3D LUT support, reference matching, and automatic on-device frame analysis.",
+  "description": "A cinematic color grading studio powered by a linear-light WebGL engine, .cube 3D LUT support, instant reference matching, and server-side Gemini AI image grading.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

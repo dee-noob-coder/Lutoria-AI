@@ -4,17 +4,25 @@ import { ProcessingState } from '../types';
 
 interface Props {
   state: ProcessingState;
+  mode?: 'ai' | 'local';
 }
 
-const STAGES = [
-  { label: 'Source Analysis', start: 0, done: 30 },
-  { label: 'Color Trim', start: 30, done: 60 },
-  { label: 'Look Engine', start: 60, done: 85 },
-  { label: 'Final Render', start: 85, done: 100 },
+const LOCAL_STAGES = [
+  { label: 'Source Analysis', start: 0, done: 35 },
+  { label: 'Color Trim', start: 35, done: 72 },
+  { label: 'Look Render', start: 72, done: 100 },
 ];
 
-export const ProcessingLog: React.FC<Props> = ({ state }) => {
+const AI_STAGES = [
+  { label: 'Downscale Frame', start: 0, done: 25 },
+  { label: 'Gemini Image Grade', start: 25, done: 88 },
+  { label: 'Display Result', start: 88, done: 100 },
+];
+
+export const ProcessingLog: React.FC<Props> = ({ state, mode = 'local' }) => {
   if (!state.isProcessing && state.stage === '') return null;
+
+  const stages = mode === 'ai' ? AI_STAGES : LOCAL_STAGES;
 
   return (
     <div
@@ -22,12 +30,12 @@ export const ProcessingLog: React.FC<Props> = ({ state }) => {
       role="status"
       aria-live="polite"
     >
-      <div className="mb-3 flex items-center justify-between">
-        <span className="flex items-center gap-2 text-xs font-medium text-zinc-100">
+      <div className="mb-3 flex items-center justify-between gap-2">
+        <span className="flex items-center gap-2 text-xs font-medium text-zinc-100 whitespace-nowrap">
           <Loader2
             className={`h-3.5 w-3.5 text-[#E09F3E] ${state.isProcessing ? 'animate-spin' : ''}`}
           />
-          Local GPU Pipeline
+          {state.stage || (mode === 'ai' ? 'AI Image Grade' : 'Grading Pipeline')}
         </span>
         <span className="font-mono text-xs tabular-nums text-zinc-400">
           {Math.round(state.progress)}%
@@ -35,7 +43,7 @@ export const ProcessingLog: React.FC<Props> = ({ state }) => {
       </div>
 
       <div className="space-y-2">
-        {STAGES.map((stage) => {
+        {stages.map((stage) => {
           const completed = state.progress >= stage.done;
           const active = !completed && state.progress >= stage.start;
           return (

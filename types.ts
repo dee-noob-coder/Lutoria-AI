@@ -3,6 +3,8 @@ export interface Preset {
   name: string;
   desc: string;
   gradientColors: [string, string];
+  /** Detailed DI colorist look brief used for Gemini AI Image Grade mode */
+  aiLookPrompt: string;
   defaultParams?: Partial<GradeParams>;
 }
 
@@ -24,9 +26,9 @@ export interface ImageProfile {
   p50: number;
   /** 90th percentile luminance (0 to 1, sRGB display scale) */
   p90: number;
-  /** Fraction of pixels near pure black (luma <= 0.02) */
+  /** Fraction of pixels near pure black (luma <= 0.025) */
   shadowClipRatio: number;
-  /** Fraction of pixels near pure white (luma >= 0.98) */
+  /** Fraction of pixels near pure white (luma >= 0.975) */
   highlightClipRatio: number;
   /** Average red-blue balance (-1 cool to +1 warm) */
   warmthCast: number;
@@ -52,6 +54,14 @@ export interface CubeLut {
 }
 
 export type BalanceMode = 'auto' | 'full';
+
+export type KeyTestStatus =
+  | 'idle'
+  | 'testing'
+  | 'connected'
+  | 'invalid'
+  | 'quota'
+  | 'error';
 
 export interface GradeParams {
   // Primary CDL (applied in linear space)
@@ -88,3 +98,13 @@ export interface GradeParams {
   // Optional 3D LUT (.cube)
   lut?: CubeLut | null;
 }
+
+export type AiGradeTarget =
+  | {
+      kind: 'preset';
+      preset: Preset;
+    }
+  | {
+      kind: 'reference';
+      refBase64: string;
+    };

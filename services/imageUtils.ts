@@ -238,3 +238,47 @@ export const computeImageProfile = (
     summary: `${toneNote} with ${contrastNote} and ${castNote}${clipWarning}.`,
   };
 };
+
+/**
+ * Downscales an HTMLImageElement to a compact JPEG base64 string (no data URL prefix)
+ * sized to max 1024-1280px (default 1152px) at quality 0.85 for fast, high-fidelity
+ * AI image grading requests.
+ */
+export const downscaleImageToBase64 = (
+  img: HTMLImageElement,
+  maxLongEdge = 1152,
+  quality = 0.85
+): string => {
+  const srcW = img.naturalWidth || img.width;
+  const srcH = img.naturalHeight || img.height;
+  const safeW = Math.max(1, srcW);
+  const safeH = Math.max(1, srcH);
+  const scale = Math.min(1, maxLongEdge / Math.max(safeW, safeH));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(1, Math.round(safeW * scale));
+  canvas.height = Math.max(1, Math.round(safeH * scale));
+
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('Could not create canvas context for image downscaling.');
+
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const dataUrl = canvas.toDataURL('image/jpeg', quality);
+  return dataUrl.split(',')[1] || '';
+};
+
+/**
+ * Fast FNV-1a string hash for cache keys (e.g. hash(sourceImage) + presetId).
+ */
+export const computeStringHash = (input: string): string => {
+  let h1 = 0xdeadbeef ^ input.length;
+  let h2 = 0x41c6ce57 ^ input.length;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input.charCodeAt(i);
+    h1 = Math.imul(h1 ^ ch, 2654435761);
+    h2 = Math.imul(h2 ^ ch, 1597334677);
+  }
+  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+  return (h2 >>> 0).toString(16).padStart(8, '0') + (h1 >>> 0).toString(16).padStart(8, '0');
+};
