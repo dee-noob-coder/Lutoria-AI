@@ -111,28 +111,34 @@ export const PRESETS: Preset[] = [
   {
     id: 'the_batman',
     name: 'The Batman',
-    desc: 'Moody gothic noir with open charcoal blacks and subdued crimson highs.',
+    desc: 'Charcoal-teal noir, lifted open blacks, amber practical highlights.',
     gradientColors: ['#14161a', '#7c2424'],
     aiLookPrompt:
-      'Film stock: Desaturated silver-retention / bleach-bypass 35mm print emulation inspired by The Batman (2022) / Greig Fraser cinematography. Deep, dramatic noir contrast while keeping dark charcoal blacks open with legible texture. Shadow tint: cool charcoal-navy shadows with gentle dark-room vignette. Highlight rolloff: subdued, slightly moody amber-crimson / rust-tinted specular highlights with compressed shoulder (no stark digital clipping). Skin-tone protection: keep faces realistic and slightly subdued in saturation with natural warmth rather than chalky gray or harsh red. Pronounced, authentic dark-scene film grain.',
+      'Film stock: Desaturated silver-retention / bleach-bypass 35mm print emulation matched to The Batman (2022) / Greig Fraser frames. Very dark noir exposure with lifted, open charcoal-teal blacks (detail legible, never crushed) and cyan-leaning shadows. Amber/crimson practicals stay rich against the teal ambient; highlights roll off softly with halation feel, no stark clipping. Skin pale and desaturated with warmth preserved, never chalky gray or harsh red. Heavy authentic dark-scene grain and vignette.',
+    // Fitted 2026-12-31 to measured color stats from four The Batman reference
+    // frames supplied by Zain (shadow/mid/highlight band colors, hue-sector
+    // saturation, black/white points), validated by simulating the shipped
+    // pipeline on a patch chart: RMSE vs frame-derived targets 0.079 -> 0.040.
+    // Full Strength applies this faithfully; Auto-Balanced compensates casts
+    // already in the image.
     defaultParams: {
-      lift: [0.012, 0.01, 0.02],
-      gamma: [0.96, 0.95, 0.97],
-      gain: [1.06, 0.95, 0.93],
-      exposure: -0.10,
-      saturation: 0.62,
-      temperature: -0.01,
-      tint: -0.02,
-      contrast: 0.44,
-      contrastPivot: 0.44,
-      vignette: 0.40,
-      grain: 0.52,
-      crosstalk: 0.25,
-      satRolloff: 0.65,
-      shadowTint: [0.0, 0.025, 0.08],
-      highlightTint: [0.11, 0.02, 0.0],
-      selectiveSat: [1.05, 0.50, 0.70],
-      skinSat: 0.90,
+      lift: [0.012, 0.036, 0.040],
+      gamma: [0.92, 0.96, 1.00],
+      gain: [0.96, 0.96, 0.94],
+      exposure: -0.28,
+      saturation: 0.74,
+      temperature: 0.01,
+      tint: 0.075,
+      contrast: 0.40,
+      contrastPivot: 0.45,
+      vignette: 0.44,
+      grain: 0.58,
+      crosstalk: 0.42,
+      satRolloff: 0.62,
+      shadowTint: [0.0, 0.07, 0.08],
+      highlightTint: [0.06, 0.08, 0.0],
+      selectiveSat: [1.05, 0.72, 0.60],
+      skinSat: 0.85,
       mixStrength: 1.0,
     },
   },
