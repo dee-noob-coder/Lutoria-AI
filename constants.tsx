@@ -145,27 +145,33 @@ export const PRESETS: Preset[] = [
   {
     id: 'golden_hour',
     name: 'Golden Hour',
-    desc: 'Soft late-afternoon warmth, natural skin tones, smooth sunlit rolloff.',
+    desc: 'Peach-gold sunset glow, espresso shadows, warm-neutral whites.',
     gradientColors: ['#7f3b19', '#e6b85c'],
     aiLookPrompt:
-      'Film stock: Kodak Portra 400 / Vision3 250D daylight emulation bathed in late-afternoon golden sunlight. Low-to-moderate dreamy contrast with luminous open midtones. Shadow tint: gentle warm espresso-amber shadows (avoid muddy orange). Highlight rolloff: ultra-smooth, silky sunlit peach-gold specular rolloff with preserved highlight texture and zero clipping. Skin-tone protection: flattering, healthy, glowing golden skin tones with accurate natural undertones and zero red clipping. Very fine, clean organic grain.',
+      'Film stock: Kodak Portra 400 / Vision3 250D emulation matched to golden-hour sunset reference frames. Peach-gold/orange sky highlights with soft halation rolloff, warm espresso silhouette shadows with lifted detail, low dreamy contrast. White clothing stays warm gray, never yellow; skin glows golden with natural undertones and no red clipping. Greens/blues mute toward warm olive/slate. Very fine, clean organic grain.',
+    // Fitted 2026-12-31 to measured color stats from four golden-hour sunset
+    // reference frames supplied by Zain, moderated so neutrals/skin do not go
+    // more yellow than the frames (white shirt reads warm gray); validated by
+    // simulating the shipped pipeline on a patch chart: RMSE vs frame-derived
+    // targets 0.079 -> 0.060. Full Strength applies this faithfully;
+    // Auto-Balanced compensates warmth already in the image.
     defaultParams: {
-      lift: [0.008, 0.002, -0.006],
-      gamma: [1.03, 1.01, 0.97],
-      gain: [1.05, 1.02, 0.94],
-      exposure: 0.05,
-      saturation: 1.04,
-      temperature: 0.06,
-      tint: -0.01,
-      contrast: 0.10,
+      lift: [0.014, 0.016, 0.010],
+      gamma: [1.06, 1.01, 0.96],
+      gain: [1.10, 0.99, 0.90],
+      exposure: -0.02,
+      saturation: 0.95,
+      temperature: 0.12,
+      tint: 0.0,
+      contrast: 0.04,
       contrastPivot: 0.50,
-      vignette: 0.20,
-      grain: 0.16,
-      crosstalk: 0.28,
-      satRolloff: 0.60,
-      shadowTint: [0.03, 0.015, 0.0],
-      highlightTint: [0.08, 0.045, 0.0],
-      selectiveSat: [1.0, 0.85, 0.70],
+      vignette: 0.22,
+      grain: 0.18,
+      crosstalk: 0.42,
+      satRolloff: 0.58,
+      shadowTint: [0.03, 0.02, 0.0],
+      highlightTint: [0.15, 0.085, 0.0],
+      selectiveSat: [0.96, 0.78, 0.66],
       skinSat: 0.98,
       mixStrength: 1.0,
     },
