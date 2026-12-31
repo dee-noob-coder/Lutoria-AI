@@ -84,6 +84,9 @@ const createBaseParams = (): GradeParams => ({
   satRolloff: 0.25,
   shadowTint: [0, 0, 0],
   highlightTint: [0, 0, 0],
+  selectiveSat: [1, 1, 1],
+  skinSat: 1,
+  contrastPivot: 0.5,
   mix: 0,
   mixStrength: 1,
   grainSeed: 0.42,
@@ -270,7 +273,12 @@ export default function App() {
         }
         lookKey = preset.id;
         if (preset.defaultParams) {
+          // Preset exposure is a look offset on top of a halved auto trim,
+          // so Auto-Balanced exposure correction is not silently discarded.
+          const autoExposure = params.exposure;
           Object.assign(params, preset.defaultParams);
+          params.exposure =
+            autoExposure * 0.5 + (preset.defaultParams.exposure ?? 0);
         }
         params.mix = 0;
         params.lut = null;
@@ -963,7 +971,9 @@ export default function App() {
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>
-                    Mix {Math.round((balanceMode === 'auto' ? imageProfile.recommendedStrength : 1) * 100)}%
+                    Mix {Math.round(((selection?.kind === 'preset'
+                      ? PRESETS.find((p) => p.id === selection.id)?.defaultParams?.mixStrength
+                      : undefined) ?? (balanceMode === 'auto' ? imageProfile.recommendedStrength : 1)) * 100)}%
                   </span>
                 </div>
 

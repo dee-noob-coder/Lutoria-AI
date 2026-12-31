@@ -82,9 +82,16 @@ export interface GradeParams {
   crosstalk: number; // Tight film dye coupling (0.0 to 1.0)
   satRolloff: number; // Highlight desaturation (0.0 to 1.0)
 
-  // Split Toning (gently scaled in linear space)
+  // Split Toning (display-referred chroma added by luminance mask)
   shadowTint: [number, number, number];
   highlightTint: [number, number, number];
+
+  // Hue-selective saturation multipliers: [warm red/orange, green, blue/cyan]
+  selectiveSat: [number, number, number];
+  // Saturation applied to detected skin tones (1 = unchanged)
+  skinSat: number;
+  // Display-space contrast S-curve pivot (0.35 to 0.55)
+  contrastPivot: number;
 
   // Statistical Match
   targetStats?: ColorStats | null;

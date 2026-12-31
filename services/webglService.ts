@@ -45,90 +45,107 @@ const SHARED_COLOR_MATH = `
     return fract((p3.x + p3.y) * p3.z);
   }
 
-  // ACES Filmic approximation (Narkowicz)
-  vec3 ACESFilm(vec3 x) {
-    float a = 2.51;
-    float b = 0.03;
-    float c = 2.43;
-    float d = 0.59;
-    float e = 0.14;
-    return clamp((x * (a * x + b)) / (x * (c * x + d) + e), 0.0, 1.0);
-  }
-
-  // Display-faithful filmic print curve (subtle Kodak-style toe + soft highlight shoulder).
-  // Deepens blacks gently for cinematic density while rolling off highlights smoothly.
-  vec3 applyFilmicRolloff(vec3 x) {
-    x = max(x, vec3(0.0));
-    float l = luminance(x);
-    // Soft shadow toe: deepens mid-lows/blacks cleanly without crushing detail
-    float toe = smoothstep(0.0, 0.22, l);
-    vec3 dense = x * mix(0.76, 1.0, toe);
-    // Smooth highlight shoulder above mid-gray
-    vec3 shoulder = ACESFilm(dense * 0.80) / ACESFilm(vec3(1.26));
-    float hiWeight = smoothstep(0.20, 1.00, l) * 0.82;
-    return clamp(mix(clamp(dense, 0.0, 1.0), clamp(shoulder, 0.0, 1.0), hiWeight), 0.0, 1.0);
-  }
-
-  // Multiplicative white balance preserves pure blacks and behaves naturally in linear light
+  // Multiplicative white balance preserves pure blacks and behaves naturally in linear light.
+  // Moderate scaling: temperature/tint stack with CDL gain and split toning, so
+  // aggressive multipliers here are what used to clip reds and turn neutrals orange/teal.
   vec3 adjustWhiteBalance(vec3 color, float temp, float tint) {
-    float rMul = clamp(1.0 + temp * 0.68, 0.72, 1.32);
-    float bMul = clamp(1.0 - temp * 0.68, 0.72, 1.32);
-    float gMul = clamp(1.0 + tint * 0.45, 0.78, 1.26);
+    float rMul = clamp(1.0 + temp * 0.5, 0.78, 1.28);
+    float bMul = clamp(1.0 - temp * 0.5, 0.78, 1.28);
+    float gMul = clamp(1.0 + tint * 0.35, 0.82, 1.22);
     vec3 wb = vec3(rMul, gMul, bMul);
     float norm = dot(wb, LUMA_COEFF);
     return color * (wb / max(norm, 0.001));
   }
 
-  // Smooth skin-tone hue detection in linear RGB
-  float detectSkin(vec3 c) {
-    float l = max(luminance(c), 0.001);
-    vec3 n = c / l;
-    float order = smoothstep(0.0, 0.25, n.r - n.g) * smoothstep(0.0, 0.22, n.g - n.b);
-    float range = smoothstep(0.03, 0.14, l) * (1.0 - smoothstep(0.75, 1.0, l));
-    return clamp(order * range, 0.0, 1.0);
+  // Tight skin-tone detection in display (sRGB) space. The previous linear-space
+  // detector matched almost any warm pixel (sand, wood, warm highlights), which
+  // shielded exactly the areas a desaturating preset needed to affect.
+  float detectSkin(vec3 d) {
+    float mx = max(d.r, max(d.g, d.b));
+    float mn = min(d.r, min(d.g, d.b));
+    float sat = mx > 0.0 ? (mx - mn) / max(mx, 0.001) : 0.0;
+    float order = smoothstep(0.02, 0.10, d.r - d.g) * smoothstep(0.01, 0.08, d.g - d.b);
+    float spread = 1.0 - smoothstep(0.28, 0.45, d.r - d.b);
+    float satRange = smoothstep(0.08, 0.25, sat) * (1.0 - smoothstep(0.55, 0.75, sat));
+    float lumRange = smoothstep(0.15, 0.30, mx) * (1.0 - smoothstep(0.92, 1.0, mx));
+    return clamp(order * spread * satRange * lumRange, 0.0, 1.0);
   }
 
-  // Luminance-anchored 2-way split toning in linear light.
-  // Creates clear cool/warm cinema hue separation while protecting skin hues
-  // from green/cyan shadow or highlight contamination.
-  vec3 applySplitToning(vec3 color, vec3 shadowTint, vec3 highlightTint) {
-    float lum = luminance(color);
-    float skin = detectSkin(color);
+  // Display-referred split toning: luminance-masked chroma addition.
+  // The old linear-space version multiplied shadows by up to 1.4x and added a
+  // 0.34x linear offset, which turned neutral grays teal/green/orange and
+  // exploded measured saturation on dark frames. Adding zero-luma chroma in
+  // display space tints shadows/highlights without shifting exposure.
+  vec3 applySplitToning(vec3 d, vec3 shadowTint, vec3 highlightTint, float skin) {
+    float lum = luminance(d);
+    float shadowMask = (1.0 - lum) * (1.0 - lum) * smoothstep(0.0, 0.07, lum);
+    float highlightMask = lum * lum * (1.0 - smoothstep(0.90, 1.0, lum) * 0.6);
 
-    // Zero-centered chromatic bias prevents tinting from raising/lowering exposure unnaturally
     vec3 shChroma = shadowTint - vec3(luminance(shadowTint));
     vec3 hiChroma = highlightTint - vec3(luminance(highlightTint));
+    // Keep green/blue contamination off skin; warm chroma stays.
+    float shield = 1.0 - skin * 0.6;
+    if (shChroma.g > 0.0) shChroma.g *= shield;
+    if (shChroma.b > 0.0) shChroma.b *= shield;
+    if (hiChroma.g > 0.0) hiChroma.g *= shield;
+    if (hiChroma.b > 0.0) hiChroma.b *= shield;
 
-    // Smoothly attenuate green/cyan contamination on skin tones (keeps warm filmic hues intact)
-    float skinShield = 1.0 - skin * 0.72;
-    shChroma.g *= (shChroma.g > 0.0 ? skinShield : 1.0);
-    shChroma.b *= (shChroma.b > 0.0 ? skinShield : 1.0);
-    hiChroma.g *= (hiChroma.g > 0.0 ? skinShield : 1.0);
-    hiChroma.b *= (hiChroma.b > 0.0 ? skinShield : 1.0);
-
-    vec3 safeShadowTint = vec3(
-      shadowTint.r,
-      shadowTint.g > shadowTint.r ? mix(shadowTint.g, shadowTint.r, skin * 0.65) : shadowTint.g,
-      shadowTint.b > shadowTint.r ? mix(shadowTint.b, shadowTint.r, skin * 0.65) : shadowTint.b
-    );
-
-    // Shadow mask opens just above pure black so blacks stay clean and inky
-    float shadowMask = smoothstep(0.002, 0.05, lum) * (1.0 - smoothstep(0.14, 0.48, lum));
-    // Highlight mask focuses on upper midtones and brights while sparing peak specular white
-    float highlightMask = smoothstep(0.20, 0.72, lum) * (1.0 - smoothstep(0.92, 1.08, lum));
-
-    // Multiplicative tint preserves contrast ratios across shadow-to-highlight transitions
-    vec3 shGain = clamp(vec3(1.0) + shChroma * shadowMask * 6.5, vec3(0.65), vec3(1.40));
-    vec3 hiGain = clamp(vec3(1.0) + hiChroma * highlightMask * 4.4, vec3(0.68), vec3(1.36));
-
-    // Small gentle linear offset gives deep shadows subtle atmospheric color density
-    vec3 shOffset = safeShadowTint * shadowMask * 0.34;
-    return max(color * shGain * hiGain + shOffset, vec3(0.0));
+    return clamp(d + shChroma * shadowMask * 0.7 + hiChroma * highlightMask * 0.6, 0.0, 1.0);
   }
 
-  // Tightened dye-layer crosstalk with row normalization to keep skin tones natural
+  float hueBand(float h, float center, float width) {
+    float dist = min(abs(h - center), 1.0 - abs(h - center));
+    return clamp(1.0 - dist / width, 0.0, 1.0);
+  }
+
+  // Normalized hue-sector weights: x = warm red/orange/yellow, y = green, z = blue/cyan.
+  vec3 hueWeights(vec3 d) {
+    float mx = max(d.r, max(d.g, d.b));
+    float mn = min(d.r, min(d.g, d.b));
+    float df = max(mx - mn, 0.00001);
+    float h;
+    if (mx == d.r) h = mod((d.g - d.b) / df, 6.0);
+    else if (mx == d.g) h = (d.b - d.r) / df + 2.0;
+    else h = (d.r - d.g) / df + 4.0;
+    h /= 6.0;
+    float warm = max(hueBand(h, 0.0, 0.14), hueBand(h, 0.09, 0.10) * 0.8);
+    float green = hueBand(h, 0.33, 0.16);
+    float blue = max(hueBand(h, 0.58, 0.16), hueBand(h, 0.75, 0.12) * 0.7);
+    float total = max(warm + green + blue, 0.00001);
+    return vec3(warm, green, blue) / total;
+  }
+
+  // Global + hue-selective saturation in display space, with highlight
+  // desaturation (satRolloff) and a dedicated skin saturation target.
+  // Saturating in linear light exaggerated chroma on dark pixels.
+  vec3 applySaturation(vec3 d, float saturation, vec3 selectiveSat, float skinSat, float satRolloff, float skin) {
+    float lum = luminance(d);
+    vec3 w = hueWeights(d);
+    float hueFactor = dot(w, selectiveSat);
+    float satEff = saturation * hueFactor * (1.0 - smoothstep(0.65, 1.0, lum) * satRolloff * 0.45);
+    satEff = mix(satEff, skinSat, skin * 0.8);
+    return clamp(vec3(lum) + (d - vec3(lum)) * satEff, 0.0, 1.0);
+  }
+
+  // Display-space contrast S-curve around a pivot. Replaces the stacked
+  // log-pivot contrast + filmic toe + ACES shoulder, which together crushed
+  // shadows (up to 65% near-black on dark frames) and desaturated highlights.
+  vec3 applyContrastCurve(vec3 d, float contrast, float pivot) {
+    vec3 t = clamp(d - pivot + 0.5, 0.0, 1.0);
+    vec3 curve = clamp(vec3(pivot - 0.5) + t * t * (3.0 - 2.0 * t), 0.0, 1.0);
+    return mix(d, curve, clamp(contrast * 0.62, 0.0, 0.6));
+  }
+
+  // Gentle highlight shoulder so bright channels roll off instead of clipping.
+  vec3 applyHighlightShoulder(vec3 d, float satRolloff) {
+    float lum = luminance(d);
+    return d - smoothstep(0.78, 1.0, lum) * max(d - 0.86, vec3(0.0)) * satRolloff * 0.5;
+  }
+
+  // Film dye crosstalk. Amount is applied once (the old code scaled by amount
+  // twice, making the control nearly inert).
   vec3 applyCrosstalk(vec3 color, float amount) {
-    float k = clamp(amount, 0.0, 1.0) * 0.075;
+    float k = clamp(amount, 0.0, 1.0) * 0.06;
     vec3 mixed;
     mixed.r = color.r * (1.0 - k) + color.g * k * 0.7 + color.b * k * 0.3;
     mixed.g = color.g * (1.0 - k) + color.r * k * 0.5 + color.b * k * 0.5;
@@ -153,12 +170,6 @@ const linToSrgb = (c: number): number => {
   const v = clamp01(c);
   return v <= 0.0031308 ? v * 12.92 : 1.055 * Math.pow(v, 1 / 2.4) - 0.055;
 };
-const acesScalar = (x: number): number => {
-  const num = x * (2.51 * x + 0.03);
-  const den = x * (2.43 * x + 0.59) + 0.14;
-  return clamp01(num / den);
-};
-const ACES_126 = acesScalar(1.26);
 const sampleLutCpu = (
   lut: CubeLut,
   rIn: number,
@@ -400,6 +411,9 @@ uniform float u_sat_rolloff;
 
 uniform vec3 u_shadow_tint;
 uniform vec3 u_highlight_tint;
+uniform vec3 u_selective_sat;
+uniform float u_skin_sat;
+uniform float u_contrast_pivot;
 
 uniform float u_has_lut;
 uniform float u_lut_size;
@@ -438,62 +452,52 @@ void main() {
     color = adjustWhiteBalance(color, u_temperature, u_tint);
   }
 
-  // 6. Calibrated CDL (Slope / Offset / Power in linear, shadow-weighted lift)
+  // 6. Calibrated CDL (Slope / Offset / Power in linear, shadow-weighted lift).
+  // Lift is scaled gently: at the old 0.52 factor a -0.03 lift erased every
+  // shadow below ~13% display brightness before contrast even ran.
   float preLum = luminance(color);
-  float liftMask = 1.0 - smoothstep(0.0, 0.55, preLum);
-  color = max(color * u_gain + u_lift * 0.52 * liftMask, vec3(0.00001));
+  float liftMask = 1.0 - smoothstep(0.0, 0.4, preLum);
+  color = max(color * u_gain + u_lift * 0.10 * liftMask, vec3(0.00001));
   color = pow(color, 1.0 / clamp(u_gamma, vec3(0.45), vec3(2.2)));
 
-  // 7. Luminance-anchored cinematic split toning (cool/warm hue contrast without mud)
-  color = applySplitToning(color, u_shadow_tint, u_highlight_tint);
+  // 7. Encode to display space; split toning, saturation and contrast below
+  // are display-referred so their strength matches what the eye sees.
+  vec3 display = linearToSrgb(clamp(color, 0.0, 1.0));
+  vec3 baseDisplay = linearToSrgb(clamp(exposedBase, 0.0, 1.0));
 
-  // 8. Luma-weighted saturation with highlight rolloff & skin-tone protection
-  float postLum = luminance(color);
-  float satMask = 1.0 - (smoothstep(0.42, 1.0, postLum) * u_sat_rolloff * 0.48);
-  float skinFactor = detectSkin(color);
-  float finalSat = mix(u_saturation * satMask, mix(1.0, u_saturation, 0.65), skinFactor * 0.72);
-  color = max(mix(vec3(postLum), color, finalSat), vec3(0.0));
-
-  // 9. Log-pivot contrast anchored at 18% middle gray (linear)
-  if (abs(u_contrast) > 0.001) {
-    float expContrast = clamp(1.0 + u_contrast * 0.78, 0.65, 1.75);
-    color = max(0.18 * pow(max(color / 0.18, vec3(0.00001)), vec3(expContrast)), vec3(0.0));
-  }
-
-  // 10. Optional .cube 3D LUT (applied in display sRGB domain for exact LUT fidelity)
   if (u_has_lut > 0.5) {
-    vec3 lutInSrgb = linearToSrgb(color);
-    vec3 lutOutSrgb = sampleLut(lutInSrgb, u_lut_size, u_lut_domain_min, u_lut_domain_max);
-    color = srgbToLinear(lutOutSrgb);
+    // 8a. Optional .cube 3D LUT controls the look in display sRGB domain.
+    display = clamp(sampleLut(display, u_lut_size, u_lut_domain_min, u_lut_domain_max), 0.0, 1.0);
+  } else {
+    // 8b. Cinematic split toning + hue-selective saturation + contrast curve.
+    float skin = detectSkin(display);
+    display = applySplitToning(display, u_shadow_tint, u_highlight_tint, skin);
+    display = applySaturation(display, u_saturation, u_selective_sat, u_skin_sat, u_sat_rolloff, skin);
+    if (abs(u_contrast) > 0.001) {
+      display = applyContrastCurve(display, u_contrast, u_contrast_pivot);
+    }
+    display = applyHighlightShoulder(display, u_sat_rolloff);
   }
 
-  // 11. Blend full look against exposure-trimmed neutral base
-  vec3 gradedLinear = mix(exposedBase, color, clamp(u_look_mix, 0.0, 1.0));
+  // 9. Blend full look against exposure-trimmed neutral base (display space)
+  vec3 displayColor = mix(baseDisplay, display, clamp(u_look_mix, 0.0, 1.0));
 
-  // 12. Subtle filmic print toe + highlight shoulder (skip heavy curve when custom .cube LUT controls it)
-  vec3 mappedLinear = u_has_lut > 0.5
-    ? clamp(gradedLinear, 0.0, 1.0)
-    : mix(clamp(gradedLinear, 0.0, 1.0), applyFilmicRolloff(gradedLinear), clamp(u_look_mix, 0.35, 1.0));
-
-  // 13. Subtle lens vignette (attenuated in linear so corners hold texture)
+  // 10. Subtle lens vignette in display space
   if (u_vignette > 0.001) {
     vec2 centered = (vTexCoord - 0.5) * 1.4142135;
     float dist2 = dot(centered, centered);
-    float vig = 1.0 - clamp(dist2 * u_vignette * 0.48, 0.0, 0.58);
-    mappedLinear *= mix(1.0, vig, clamp(u_look_mix, 0.35, 1.0));
+    float vig = 1.0 - clamp(dist2 * u_vignette * 0.35, 0.0, 0.45);
+    displayColor *= mix(1.0, vig, clamp(u_look_mix, 0.35, 1.0));
   }
 
-  // 14. Encode Linear -> sRGB for display and export
-  vec3 displayColor = linearToSrgb(clamp(mappedLinear, 0.0, 1.0));
-
-  // 15. Deterministic, extreme-attenuated film grain
+  // 11. Deterministic film grain, masked to midtones
   if (u_grain > 0.001) {
     float displayLum = luminance(displayColor);
     float grainMask = smoothstep(0.03, 0.24, displayLum) * (1.0 - smoothstep(0.76, 0.97, displayLum));
     vec2 grainCoord = floor(vTexCoord * u_resolution) + vec2(u_grain_seed * 173.1, u_grain_seed * 97.7);
     float g1 = hash12(grainCoord) - 0.5;
     float g2 = hash12(grainCoord * 0.5 + 19.3) - 0.5;
-    float organicNoise = (g1 * 0.72 + g2 * 0.28) * 0.11;
+    float organicNoise = (g1 * 0.72 + g2 * 0.28) * 0.09;
     displayColor += vec3(organicNoise) * u_grain * grainMask * clamp(u_look_mix, 0.4, 1.0);
   }
 
@@ -814,6 +818,9 @@ void main() {
 
     this.gl.uniform3fv(uLoc('u_shadow_tint'), params.shadowTint);
     this.gl.uniform3fv(uLoc('u_highlight_tint'), params.highlightTint);
+    this.gl.uniform3fv(uLoc('u_selective_sat'), params.selectiveSat ?? [1, 1, 1]);
+    this.gl.uniform1f(uLoc('u_skin_sat'), params.skinSat ?? 1);
+    this.gl.uniform1f(uLoc('u_contrast_pivot'), params.contrastPivot ?? 0.5);
     this.gl.uniform1f(uLoc('u_look_mix'), params.mixStrength);
 
     this.gl.clearColor(0, 0, 0, 1);
@@ -868,11 +875,11 @@ void main() {
     const mixStats = clamp01(params.mix);
     const useStats = mixStats > 0.001;
 
-    const kCross = clamp01(params.crosstalk) * 0.075;
+    const kCross = clamp01(params.crosstalk) * 0.06;
     const crossAmt = clamp01(params.crosstalk);
-    const rMul = clampRange(1 + params.temperature * 0.68, 0.72, 1.32);
-    const bMul = clampRange(1 - params.temperature * 0.68, 0.72, 1.32);
-    const gMul = clampRange(1 + params.tint * 0.45, 0.78, 1.26);
+    const rMul = clampRange(1 + params.temperature * 0.5, 0.78, 1.28);
+    const bMul = clampRange(1 - params.temperature * 0.5, 0.78, 1.28);
+    const gMul = clampRange(1 + params.tint * 0.35, 0.82, 1.22);
     const wbNorm = Math.max(0.2126 * rMul + 0.7152 * gMul + 0.0722 * bMul, 0.001);
     const wbR = rMul / wbNorm;
     const wbG = gMul / wbNorm;
@@ -887,14 +894,16 @@ void main() {
     const hiCR = params.highlightTint[0] - hiLuma;
     const hiCG = params.highlightTint[1] - hiLuma;
     const hiCB = params.highlightTint[2] - hiLuma;
+    const selSat = params.selectiveSat ?? [1, 1, 1];
+    const skinSat = params.skinSat ?? 1;
+    const contrastPivot = params.contrastPivot ?? 0.5;
+    const contrastBlend = clampRange(params.contrast * 0.62, 0, 0.6);
 
     const invGR = 1 / clampRange(params.gamma[0], 0.45, 2.2);
     const invGG = 1 / clampRange(params.gamma[1], 0.45, 2.2);
     const invGB = 1 / clampRange(params.gamma[2], 0.45, 2.2);
-    const expContrast = clampRange(1 + params.contrast * 0.78, 0.65, 1.75);
     const useContrast = Math.abs(params.contrast) > 0.001;
     const lookMix = clamp01(params.mixStrength);
-    const curveMix = clampRange(lookMix, 0.35, 1);
     const vigLookMix = clampRange(lookMix, 0.35, 1);
     const grainLookMix = clampRange(lookMix, 0.4, 1);
     const seedX = params.grainSeed * 173.1;
@@ -941,119 +950,101 @@ void main() {
         }
 
         const preLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        const liftMask = (1 - smoothstep(0.0, 0.55, preLum)) * 0.52;
+        const liftMask = (1 - smoothstep(0.0, 0.4, preLum)) * 0.10;
         r = Math.pow(Math.max(r * params.gain[0] + params.lift[0] * liftMask, 1e-5), invGR);
         g = Math.pow(Math.max(g * params.gain[1] + params.lift[1] * liftMask, 1e-5), invGG);
         b = Math.pow(Math.max(b * params.gain[2] + params.lift[2] * liftMask, 1e-5), invGB);
 
-        const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        const preSafeL = Math.max(lum, 0.001);
-        const skinRaw = clamp01(
-          smoothstep(0, 0.25, r / preSafeL - g / preSafeL) *
-            smoothstep(0, 0.22, g / preSafeL - b / preSafeL) *
-            smoothstep(0.03, 0.14, preSafeL) *
-            (1 - smoothstep(0.75, 1.0, preSafeL))
-        );
-        const skinShield = 1 - skinRaw * 0.72;
-        const effShCG = shCG > 0 ? shCG * skinShield : shCG;
-        const effShCB = shCB > 0 ? shCB * skinShield : shCB;
-        const effHiCG = hiCG > 0 ? hiCG * skinShield : hiCG;
-        const effHiCB = hiCB > 0 ? hiCB * skinShield : hiCB;
-        const effShOffG =
-          params.shadowTint[1] > params.shadowTint[0]
-            ? params.shadowTint[1] + (params.shadowTint[0] - params.shadowTint[1]) * skinRaw * 0.65
-            : params.shadowTint[1];
-        const effShOffB =
-          params.shadowTint[2] > params.shadowTint[0]
-            ? params.shadowTint[2] + (params.shadowTint[0] - params.shadowTint[2]) * skinRaw * 0.65
-            : params.shadowTint[2];
-
-        const shMask = smoothstep(0.002, 0.05, lum) * (1 - smoothstep(0.14, 0.48, lum));
-        const hiMask = smoothstep(0.20, 0.72, lum) * (1 - smoothstep(0.92, 1.08, lum));
-        const shGR = clampRange(1 + shCR * shMask * 6.5, 0.65, 1.40);
-        const shGG = clampRange(1 + effShCG * shMask * 6.5, 0.65, 1.40);
-        const shGB = clampRange(1 + effShCB * shMask * 6.5, 0.65, 1.40);
-        const hiGR = clampRange(1 + hiCR * hiMask * 4.4, 0.68, 1.36);
-        const hiGG = clampRange(1 + effHiCG * hiMask * 4.4, 0.68, 1.36);
-        const hiGB = clampRange(1 + effHiCB * hiMask * 4.4, 0.68, 1.36);
-        r = Math.max(r * shGR * hiGR + params.shadowTint[0] * shMask * 0.34, 0);
-        g = Math.max(g * shGG * hiGG + effShOffG * shMask * 0.34, 0);
-        b = Math.max(b * shGB * hiGB + effShOffB * shMask * 0.34, 0);
-
-        const postLum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-        const satMask = 1 - smoothstep(0.42, 1.0, postLum) * params.satRolloff * 0.48;
-        const safeL = Math.max(postLum, 0.001);
-        const skin =
-          clamp01(
-            smoothstep(0, 0.25, r / safeL - g / safeL) *
-              smoothstep(0, 0.22, g / safeL - b / safeL) *
-              smoothstep(0.03, 0.14, safeL) *
-              (1 - smoothstep(0.75, 1.0, safeL))
-          ) * 0.72;
-        const baseSat = params.saturation * satMask;
-        const skinSat = 1 + (params.saturation - 1) * 0.65;
-        const finalSat = baseSat + (skinSat - baseSat) * skin;
-        r = Math.max(postLum + (r - postLum) * finalSat, 0);
-        g = Math.max(postLum + (g - postLum) * finalSat, 0);
-        b = Math.max(postLum + (b - postLum) * finalSat, 0);
-
-        if (useContrast) {
-          r = 0.18 * Math.pow(Math.max(r / 0.18, 1e-5), expContrast);
-          g = 0.18 * Math.pow(Math.max(g / 0.18, 1e-5), expContrast);
-          b = 0.18 * Math.pow(Math.max(b / 0.18, 1e-5), expContrast);
-        }
+        // Display-referred look ops (identical math to the GLSL shader)
+        let dr = linToSrgb(r);
+        let dg = linToSrgb(g);
+        let db = linToSrgb(b);
+        const baseDr = linToSrgb(er);
+        const baseDg = linToSrgb(eg);
+        const baseDb = linToSrgb(eb);
 
         if (params.lut) {
-          const [lr, lg, lb] = sampleLutCpu(
-            params.lut,
-            linToSrgb(r),
-            linToSrgb(g),
-            linToSrgb(b)
-          );
-          r = srgbToLin(lr);
-          g = srgbToLin(lg);
-          b = srgbToLin(lb);
-        }
-
-        r = er + (r - er) * lookMix;
-        g = eg + (g - eg) * lookMix;
-        b = eb + (b - eb) * lookMix;
-
-        if (params.lut) {
-          r = clamp01(r);
-          g = clamp01(g);
-          b = clamp01(b);
+          const [lr, lg, lb] = sampleLutCpu(params.lut, dr, dg, db);
+          dr = clamp01(lr);
+          dg = clamp01(lg);
+          db = clamp01(lb);
         } else {
-          const mapL = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-          const toe = 0.76 + 0.24 * smoothstep(0.0, 0.22, mapL);
-          const dr0 = Math.max(r, 0) * toe;
-          const dg0 = Math.max(g, 0) * toe;
-          const db0 = Math.max(b, 0) * toe;
-          const hiW = smoothstep(0.20, 1.00, mapL) * 0.82;
-          const sr = clamp01(acesScalar(dr0 * 0.80) / ACES_126);
-          const sg = clamp01(acesScalar(dg0 * 0.80) / ACES_126);
-          const sb = clamp01(acesScalar(db0 * 0.80) / ACES_126);
-          const cr = clamp01(clamp01(dr0) + (sr - clamp01(dr0)) * hiW);
-          const cg = clamp01(clamp01(dg0) + (sg - clamp01(dg0)) * hiW);
-          const cb = clamp01(clamp01(db0) + (sb - clamp01(db0)) * hiW);
-          r = clamp01(r) + (cr - clamp01(r)) * curveMix;
-          g = clamp01(g) + (cg - clamp01(g)) * curveMix;
-          b = clamp01(b) + (cb - clamp01(b)) * curveMix;
+          const mx = Math.max(dr, dg, db);
+          const mn = Math.min(dr, dg, db);
+          const sat0 = mx > 0 ? (mx - mn) / Math.max(mx, 0.001) : 0;
+          const skin = clamp01(
+            smoothstep(0.02, 0.10, dr - dg) *
+              smoothstep(0.01, 0.08, dg - db) *
+              (1 - smoothstep(0.28, 0.45, dr - db)) *
+              smoothstep(0.08, 0.25, sat0) *
+              (1 - smoothstep(0.55, 0.75, sat0)) *
+              smoothstep(0.15, 0.30, mx) *
+              (1 - smoothstep(0.92, 1.0, mx))
+          );
+          const shield = 1 - skin * 0.6;
+          const lum0 = 0.2126 * dr + 0.7152 * dg + 0.0722 * db;
+          const shMask = (1 - lum0) * (1 - lum0) * smoothstep(0, 0.07, lum0) * 0.7;
+          const hiMask = lum0 * lum0 * (1 - smoothstep(0.9, 1.0, lum0) * 0.6) * 0.6;
+          dr = clamp01(dr + shCR * shMask + hiCR * hiMask);
+          dg = clamp01(dg + (shCG > 0 ? shCG * shield : shCG) * shMask + (hiCG > 0 ? hiCG * shield : hiCG) * hiMask);
+          db = clamp01(db + (shCB > 0 ? shCB * shield : shCB) * shMask + (hiCB > 0 ? hiCB * shield : hiCB) * hiMask);
+
+          const lum1 = 0.2126 * dr + 0.7152 * dg + 0.0722 * db;
+          const mx1 = Math.max(dr, dg, db);
+          const mn1 = Math.min(dr, dg, db);
+          const df = Math.max(mx1 - mn1, 1e-5);
+          let hue: number;
+          if (mx1 === dr) hue = (((dg - db) / df) % 6 + 6) % 6;
+          else if (mx1 === dg) hue = (db - dr) / df + 2;
+          else hue = (dr - dg) / df + 4;
+          hue /= 6;
+          const band = (center: number, width: number) => {
+            const dist = Math.min(Math.abs(hue - center), 1 - Math.abs(hue - center));
+            return clamp01(1 - dist / width);
+          };
+          const wWarm = Math.max(band(0, 0.14), band(0.09, 0.10) * 0.8);
+          const wGreen = band(0.33, 0.16);
+          const wBlue = Math.max(band(0.58, 0.16), band(0.75, 0.12) * 0.7);
+          const wTot = Math.max(wWarm + wGreen + wBlue, 1e-5);
+          const hueFactor = (wWarm * selSat[0] + wGreen * selSat[1] + wBlue * selSat[2]) / wTot;
+          let satEff =
+            params.saturation * hueFactor *
+            (1 - smoothstep(0.65, 1.0, lum1) * params.satRolloff * 0.45);
+          satEff += (skinSat - satEff) * skin * 0.8;
+          dr = clamp01(lum1 + (dr - lum1) * satEff);
+          dg = clamp01(lum1 + (dg - lum1) * satEff);
+          db = clamp01(lum1 + (db - lum1) * satEff);
+
+          if (useContrast) {
+            const curve = (v: number) => {
+              const t = clamp01(v - contrastPivot + 0.5);
+              return clamp01(contrastPivot - 0.5 + t * t * (3 - 2 * t));
+            };
+            dr += (curve(dr) - dr) * contrastBlend;
+            dg += (curve(dg) - dg) * contrastBlend;
+            db += (curve(db) - db) * contrastBlend;
+          }
+
+          const lum2 = 0.2126 * dr + 0.7152 * dg + 0.0722 * db;
+          const shoulder = smoothstep(0.78, 1.0, lum2) * params.satRolloff * 0.5;
+          dr -= shoulder * Math.max(dr - 0.86, 0);
+          dg -= shoulder * Math.max(dg - 0.86, 0);
+          db -= shoulder * Math.max(db - 0.86, 0);
         }
+
+        dr = baseDr + (dr - baseDr) * lookMix;
+        dg = baseDg + (dg - baseDg) * lookMix;
+        db = baseDb + (db - baseDb) * lookMix;
 
         if (params.vignette > 0.001) {
           const cx = (x / width - 0.5) * 1.4142135;
           const dist2 = cx * cx + cy * cy;
-          const vig = 1 - clampRange(dist2 * params.vignette * 0.48, 0, 0.58);
+          const vig = 1 - clampRange(dist2 * params.vignette * 0.35, 0, 0.45);
           const vMul = 1 + (vig - 1) * vigLookMix;
-          r *= vMul;
-          g *= vMul;
-          b *= vMul;
+          dr *= vMul;
+          dg *= vMul;
+          db *= vMul;
         }
-
-        let dr = linToSrgb(r);
-        let dg = linToSrgb(g);
-        let db = linToSrgb(b);
 
         if (params.grain > 0.001) {
           const dl = 0.2126 * dr + 0.7152 * dg + 0.0722 * db;
@@ -1062,7 +1053,7 @@ void main() {
           const gy = y + seedY;
           const g1 = hash12Cpu(gx, gy) - 0.5;
           const g2 = hash12Cpu(gx * 0.5 + 19.3, gy * 0.5 + 19.3) - 0.5;
-          const n = (g1 * 0.72 + g2 * 0.28) * 0.11 * params.grain * gm * grainLookMix;
+          const n = (g1 * 0.72 + g2 * 0.28) * 0.09 * params.grain * gm * grainLookMix;
           dr += n;
           dg += n;
           db += n;
