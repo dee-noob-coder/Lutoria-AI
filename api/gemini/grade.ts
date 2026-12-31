@@ -1,4 +1,4 @@
-import { runServerImageGrade } from '../../server/geminiHandler';
+import { runServerImageGrade } from '../../server/geminiHandler.js';
 
 export const config = { maxDuration: 60 };
 
