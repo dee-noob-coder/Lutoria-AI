@@ -9,28 +9,34 @@ export const PRESETS: Preset[] = [
   {
     id: 'dune_arrakis',
     name: 'Dune (Arrakis)',
-    desc: 'Warm desert haze, soft sand highlights, subtle slate shadows.',
+    desc: 'Muted ochre sand, creamy dusty highlights, slate-teal cloak shadows.',
     gradientColors: ['#b58f58', '#42565e'],
     aiLookPrompt:
-      'Film stock: Kodak Vision3 50D / large-format print emulation reminiscent of Dune (2021) Arrakis daytime scenes. Desaturate vivid primaries toward muted ochre, warm sand, and desaturated dusty gold. Shadow tint: cool neutral slate-blue deep shadows with lifted shadow detail (no crushed blacks). Highlight rolloff: soft, creamy warm sand highlights with low micro-contrast and gentle desert haze falloff. Skin-tone protection: keep faces natural, subtly sun-warmed and slightly desaturated without turning orange or muddy. Fine organic large-format grain.',
+      'Film stock: Kodak Vision3 50D / large-format print emulation matched to Dune (2021/2024) Arrakis frames. Muted ochre and dusty-gold palette: warm sand midtones and creamy desaturated highlights with soft rolloff and no clean white point. Shadow tint: slate-teal cloak shadows with lifted detail (no crushed blacks), while neutrals stay believable rather than orange. Greens and blues desaturate toward olive and slate (ignore VFX-blue eyes). Skin-tone protection: faces natural, sun-warmed and slightly desaturated, never yellow or muddy. Fine organic large-format grain.',
+    // Fitted 2026-12-31 to measured color stats from four Dune reference
+    // frames supplied by Zain (shadow/mid/highlight band colors, hue-sector
+    // saturation, black/white points), validated by simulating the shipped
+    // pipeline on a patch chart: RMSE vs frame-derived targets 0.058 -> 0.034.
+    // Full Strength applies this faithfully; Auto-Balanced compensates warmth
+    // already in the image so ochre does not double up.
     defaultParams: {
-      lift: [-0.01, 0.0, 0.012],
-      gamma: [1.02, 1.0, 0.97],
-      gain: [1.07, 1.02, 0.92],
-      exposure: 0,
-      saturation: 0.78,
-      temperature: 0.08,
-      tint: -0.01,
-      contrast: 0.18,
-      contrastPivot: 0.48,
-      vignette: 0.26,
-      grain: 0.26,
-      crosstalk: 0.30,
-      satRolloff: 0.55,
-      shadowTint: [0.0, 0.04, 0.09],
-      highlightTint: [0.11, 0.06, 0.0],
-      selectiveSat: [0.92, 0.55, 0.60],
-      skinSat: 0.94,
+      lift: [-0.013, 0.006, 0.024],
+      gamma: [1.06, 1.01, 0.93],
+      gain: [1.11, 0.96, 0.86],
+      exposure: -0.11,
+      saturation: 0.86,
+      temperature: 0.145,
+      tint: 0.01,
+      contrast: 0.16,
+      contrastPivot: 0.44,
+      vignette: 0.28,
+      grain: 0.30,
+      crosstalk: 0.50,
+      satRolloff: 0.50,
+      shadowTint: [0.0, 0.07, 0.13],
+      highlightTint: [0.17, 0.105, 0.0],
+      selectiveSat: [0.80, 0.50, 0.64],
+      skinSat: 0.97,
       mixStrength: 1.0,
     },
   },
