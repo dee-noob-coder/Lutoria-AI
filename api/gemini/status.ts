@@ -1,4 +1,4 @@
-import { runServerStatusCheck } from '../../server/geminiHandler.ts';
+import { runServerStatusCheck } from '../../server/geminiHandler';
 
 export const config = { maxDuration: 30 };
 
