@@ -84,6 +84,9 @@ const createBaseParams = (): GradeParams => ({
   satRolloff: 0.25,
   shadowTint: [0, 0, 0],
   highlightTint: [0, 0, 0],
+  selectiveSat: [1, 1, 1],
+  skinSat: 1,
+  contrastPivot: 0.5,
   mix: 0,
   mixStrength: 1,
   grainSeed: 0.42,
@@ -139,6 +142,7 @@ export default function App() {
   const [selection, setSelection] = useState<ActiveSelection>(null);
   const [customLuts, setCustomLuts] = useState<CubeLut[]>([]);
   const [coloristNote, setColoristNote] = useState<string | null>(null);
+  const [adaptNote, setAdaptNote] = useState<string | null>(null);
 
   // UI, toast & explicit error states
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -270,7 +274,82 @@ export default function App() {
         }
         lookKey = preset.id;
         if (preset.defaultParams) {
+          // Preset exposure is a look offset on top of a halved auto trim,
+          // so Auto-Balanced exposure correction is not silently discarded.
+          const autoExposure = params.exposure;
           Object.assign(params, preset.defaultParams);
+          params.exposure =
+            autoExposure * 0.5 + (preset.defaultParams.exposure ?? 0);
+        }
+        if (isAuto) {
+          // Auto-Balanced: gentler, image-adapted application of the preset.
+          // Strength comes from the frame analysis (0.65-0.90), and the look
+          // is compensated for casts/saturation/skin already in the image so
+          // e.g. an already-warm frame does not get double Golden Hour yellow
+          // and already-green shadows do not get double Joker green.
+          // Full Strength skips all of this and applies the preset at 1.0.
+          params.mixStrength = profile.recommendedStrength;
+          const notes: string[] = [
+            `Auto ${Math.round(profile.recommendedStrength * 100)}%`,
+          ];
+          const clampN = (v: number, lo: number, hi: number) =>
+            Math.min(hi, Math.max(lo, v));
+          // Existing warm/cool and green/magenta cast: pull preset WB back.
+          const warmComp = clampN(profile.warmthCast, -0.35, 0.35);
+          const tintComp = clampN(profile.tintCast, -0.3, 0.3);
+          params.temperature -= warmComp * 0.16;
+          params.tint -= tintComp * 0.14;
+          if (Math.abs(warmComp) > 0.08) {
+            notes.push(warmComp > 0 ? 'warm frame: less added warmth' : 'cool frame: warmth kept');
+          }
+          if (tintComp > 0.05) notes.push('green cast: less added green');
+          // Shadow/highlight split tints: scale down when the frame already
+          // carries that cast in the same tonal zone.
+          const shadowCastMatch = clampN(
+            Math.abs(profile.shadowWarmth) + Math.abs(profile.shadowTintCast) * 1.4,
+            0, 0.6
+          );
+          const highlightCastMatch = clampN(
+            Math.abs(profile.highlightWarmth) + Math.abs(profile.highlightTintCast) * 1.4,
+            0, 0.6
+          );
+          params.shadowTint = params.shadowTint.map(
+            (v) => v * (1 - shadowCastMatch * 0.45)
+          ) as [number, number, number];
+          params.highlightTint = params.highlightTint.map(
+            (v) => v * (1 - highlightCastMatch * 0.45)
+          ) as [number, number, number];
+          // Already-saturated frame: ease saturation-boosting looks, deepen
+          // desaturating looks slightly so the character still lands.
+          if (profile.meanSaturation > 0.42) {
+            params.saturation *= params.saturation >= 1 ? 0.94 : 0.95;
+            notes.push('saturated frame: saturation eased');
+          } else if (profile.meanSaturation < 0.16 && params.saturation < 1) {
+            params.saturation = Math.min(1, params.saturation * 1.08);
+            notes.push('muted frame: desaturation softened');
+          }
+          // Skin-heavy frame: stronger skin protection, gentler WB/tint.
+          if (profile.skinRatio > 0.10) {
+            params.skinSat += (1 - params.skinSat) * 0.6;
+            params.temperature *= 0.8;
+            params.tint *= 0.75;
+            notes.push(`skin ${Math.round(profile.skinRatio * 100)}%: skin protected`);
+          }
+          // Dark frame: soften contrast so shadows do not crush further.
+          // Bright/clipped frame: pull exposure and contrast back.
+          if (profile.p50 < 0.30) {
+            params.contrast *= 0.82;
+            notes.push('dark frame: contrast softened');
+          }
+          if (profile.highlightClipRatio > 0.06) {
+            params.exposure -= 0.08;
+            params.contrast *= 0.9;
+            notes.push('bright highlights: exposure pulled back');
+          }
+          setAdaptNote(notes.join(' · '));
+        } else {
+          params.mixStrength = 1.0;
+          setAdaptNote('Full Strength 100% · no adaptation');
         }
         params.mix = 0;
         params.lut = null;
@@ -532,6 +611,7 @@ export default function App() {
         setResultModel(null);
         setSelection(null);
         setColoristNote(null);
+        setAdaptNote(null);
       } catch (err) {
         console.error('Failed to load source image', err);
         setErrorMsg('Unable to decode that image file. Try a JPEG, PNG, or WebP still.');
@@ -643,6 +723,7 @@ export default function App() {
 
   const handleResetLook = () => {
     renderSeqRef.current++;
+    setAdaptNote(null);
     setSelection(null);
     setResultImage(null);
     setResultSource(null);
@@ -967,6 +1048,11 @@ export default function App() {
                   </span>
                 </div>
 
+                {adaptNote && selection?.kind === 'preset' && (
+                  <p className="font-mono text-[11px] leading-relaxed text-amber-200/80">
+                    {adaptNote}
+                  </p>
+                )}
                 <p className="text-xs leading-relaxed text-zinc-400">
                   {imageProfile.summary}
                 </p>
