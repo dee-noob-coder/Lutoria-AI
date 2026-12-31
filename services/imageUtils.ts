@@ -115,6 +115,15 @@ export const computeImageProfile = (
   let highlightClip = 0;
   let warmthSum = 0;
   let tintSum = 0;
+  let satSum = 0;
+  let satCount = 0;
+  let shadowWarmthSum = 0;
+  let shadowTintSum = 0;
+  let shadowCount = 0;
+  let highlightWarmthSum = 0;
+  let highlightTintSum = 0;
+  let highlightCount = 0;
+  let skinCount = 0;
 
   for (let i = 0; i < data.length; i += 4) {
     const r = data[i] / 255;
@@ -132,6 +141,31 @@ export const computeImageProfile = (
     const midWeight = luma > 0.08 && luma < 0.92 ? 1.0 : 0.25;
     warmthSum += (r - b) * midWeight;
     tintSum += (g - (r + b) * 0.5) * midWeight;
+
+    const mx = Math.max(r, g, b);
+    const mn = Math.min(r, g, b);
+    if (luma > 0.08 && luma < 0.92) {
+      satSum += mx > 0 ? (mx - mn) / mx : 0;
+      satCount++;
+    }
+    if (luma >= 0.03 && luma < 0.30) {
+      shadowWarmthSum += r - b;
+      shadowTintSum += g - (r + b) * 0.5;
+      shadowCount++;
+    }
+    if (luma > 0.65 && luma <= 0.97) {
+      highlightWarmthSum += r - b;
+      highlightTintSum += g - (r + b) * 0.5;
+      highlightCount++;
+    }
+    // Same tight skin test the grading shader uses (display space)
+    const sat = mx > 0 ? (mx - mn) / mx : 0;
+    if (
+      r - g > 0.04 && g - b > 0.02 && r - b < 0.36 &&
+      sat > 0.12 && sat < 0.65 && mx > 0.22 && mx < 0.96
+    ) {
+      skinCount++;
+    }
   }
 
   const percentile = (q: number): number => {
@@ -236,6 +270,12 @@ export const computeImageProfile = (
     recommendedExposure,
     recommendedStrength,
     summary: `${toneNote} with ${contrastNote} and ${castNote}${clipWarning}.`,
+    meanSaturation: satCount ? clamp(satSum / satCount, 0, 1) : 0,
+    shadowWarmth: shadowCount ? clamp(shadowWarmthSum / shadowCount, -1, 1) : 0,
+    shadowTintCast: shadowCount ? clamp(shadowTintSum / shadowCount, -1, 1) : 0,
+    highlightWarmth: highlightCount ? clamp(highlightWarmthSum / highlightCount, -1, 1) : 0,
+    highlightTintCast: highlightCount ? clamp(highlightTintSum / highlightCount, -1, 1) : 0,
+    skinRatio: clamp(skinCount / pixelCount, 0, 1),
   };
 };
 

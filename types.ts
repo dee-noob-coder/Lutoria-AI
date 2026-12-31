@@ -40,6 +40,18 @@ export interface ImageProfile {
   recommendedStrength: number;
   /** Short human-readable summary of the source frame */
   summary: string;
+  /** Mean HSV-style saturation of midtone pixels (0 to 1) */
+  meanSaturation: number;
+  /** Red-blue balance in shadow pixels (-1 cool to +1 warm) */
+  shadowWarmth: number;
+  /** Green-magenta balance in shadow pixels (-1 magenta to +1 green) */
+  shadowTintCast: number;
+  /** Red-blue balance in highlight pixels (-1 cool to +1 warm) */
+  highlightWarmth: number;
+  /** Green-magenta balance in highlight pixels (-1 magenta to +1 green) */
+  highlightTintCast: number;
+  /** Fraction of pixels detected as skin tone (0 to 1) */
+  skinRatio: number;
 }
 
 export interface CubeLut {
