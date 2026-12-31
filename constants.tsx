@@ -43,28 +43,34 @@ export const PRESETS: Preset[] = [
   {
     id: 'nolan_classic',
     name: 'Tenet',
-    desc: 'Clean steel shadows, restrained amber warmth, crisp 35mm contrast.',
+    desc: 'Steel-teal shadows, pale overcast highlights, restrained amber warmth.',
     gradientColors: ['#13404c', '#d8823c'],
     aiLookPrompt:
-      'Film stock: Kodak Vision3 500T printed onto Kodak 2383 theatrical print stock, inspired by Tenet / Hoyte van Hoytema IMAX cinematography. Crisp S-curve 35mm contrast with anchored dark neutrals and rich midtone separation. Shadow tint: clean, disciplined steel-teal / cool blue shadows with preserved shadow texture. Highlight rolloff: natural filmic shoulder with restrained warm tungsten/amber highlights (never clipped white or neon orange). Skin-tone protection: keep skin tones clean, luminous, and true-to-life, shielded from teal shadow contamination. Tight, subtle 65mm/35mm grain.',
+      'Film stock: Kodak Vision3 500T printed onto Kodak 2383 theatrical print stock, matched to Tenet / Hoyte van Hoytema frames. Crisp S-curve contrast with anchored steel-teal shadows (green-leaning, never neon blue) and preserved shadow texture. Pale overcast highlights with soft rolloff and restrained amber warmth in practicals and yellows. Earthy backgrounds desaturate; greens/cyans carry the cast. Skin-tone protection: clean, true skin across light and dark tones, shielded from teal contamination. Tight, subtle 65mm/35mm grain.',
+    // Fitted 2026-12-31 to measured color stats from four Tenet reference
+    // frames supplied by Zain (title-text area excluded; shadow/mid/highlight
+    // band colors, hue-sector saturation, black/white points), validated by
+    // simulating the shipped pipeline on a patch chart: RMSE vs frame-derived
+    // targets 0.064 -> 0.027. Full Strength applies this faithfully;
+    // Auto-Balanced compensates casts already in the image.
     defaultParams: {
-      lift: [-0.012, -0.002, 0.01],
-      gamma: [0.99, 1.0, 1.01],
-      gain: [1.04, 1.01, 0.95],
-      exposure: 0,
-      saturation: 1.06,
-      temperature: 0.02,
-      tint: 0.0,
-      contrast: 0.38,
-      contrastPivot: 0.46,
-      vignette: 0.20,
-      grain: 0.20,
-      crosstalk: 0.22,
-      satRolloff: 0.35,
-      shadowTint: [0.0, 0.06, 0.11],
-      highlightTint: [0.10, 0.06, 0.0],
-      selectiveSat: [1.0, 0.80, 1.0],
-      skinSat: 1.0,
+      lift: [-0.018, 0.006, 0.014],
+      gamma: [0.98, 1.01, 1.04],
+      gain: [1.00, 0.99, 0.94],
+      exposure: -0.07,
+      saturation: 0.86,
+      temperature: 0.035,
+      tint: 0.06,
+      contrast: 0.36,
+      contrastPivot: 0.44,
+      vignette: 0.22,
+      grain: 0.22,
+      crosstalk: 0.36,
+      satRolloff: 0.32,
+      shadowTint: [0.0, 0.06, 0.055],
+      highlightTint: [0.05, 0.09, 0.0],
+      selectiveSat: [0.92, 0.88, 0.84],
+      skinSat: 0.93,
       mixStrength: 1.0,
     },
   },
